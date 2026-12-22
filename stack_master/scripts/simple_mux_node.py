@@ -71,6 +71,7 @@ class SimpleMuxNode(Node):
         # then overridable at runtime by the pitwall panel via ego_control_topic.
         # False = joy (physical pad on joy_topic), True = keyboard (keyboard_joy_topic).
         self.use_keyboard = p('use_keyboard')
+        self._prev_buttons = {}   # src -> (LB, RB) of the last Joy msg (toggle edges)
 
         self.create_subscription(AckermannDriveStamped, in_topic,           self._drive_cb,         10)
         self.create_subscription(Joy,                   joy_topic,          self._joy_cb,           10)
@@ -125,26 +126,37 @@ class SimpleMuxNode(Node):
     def _joy_cb(self, msg):
         # physical pad: honoured only while joy is the selected source
         if not self.use_keyboard:
-            self._handle_joy(msg)
+            self._handle_joy(msg, 'joy')
 
     def _joy_keyboard_cb(self, msg):
         # keyboard_joy_node: honoured only while keyboard is the selected source
         if self.use_keyboard:
-            self._handle_joy(msg)
+            self._handle_joy(msg, 'keyboard')
 
-    def _handle_joy(self, msg):
-        use_human = msg.buttons[4] if len(msg.buttons) > 4 else False
-        use_auto  = msg.buttons[5] if len(msg.buttons) > 5 else False
+    def _handle_joy(self, msg, src='joy'):
+        # TEMP (toggle): LB rising edge toggles human drive, RB rising edge -> autodrive.
+        human = bool(msg.buttons[4]) if len(msg.buttons) > 4 else False
+        auto  = bool(msg.buttons[5]) if len(msg.buttons) > 5 else False
+        prev_human, prev_auto = self._prev_buttons.get(src, (False, False))
+        self._prev_buttons[src] = (human, auto)
 
-        if use_human:
+        if human and not prev_human:
+            if self.current_host == 'humandrive':
+                self.current_host = 'idle'
+                self.get_logger().info('human drive OFF (LB)')
+            else:
+                self.current_host = 'humandrive'
+                self.get_logger().info('human drive ON (LB)')
+        elif auto and not prev_auto:
+            self.current_host = 'autodrive'
+            self.get_logger().info('autodrive ON (RB)')
+
+        if self.current_host == 'humandrive':
             drive = AckermannDriveStamped()
             drive.header.stamp = self.get_clock().now().to_msg()
             drive.drive.steering_angle = msg.axes[3] * self.max_steer if len(msg.axes) > 3 else 0.0
             drive.drive.speed          = msg.axes[1] * self.max_speed  if len(msg.axes) > 1 else 0.0
-            self.human_drive   = drive
-            self.current_host  = 'humandrive'
-        elif use_auto:
-            self.current_host = 'autodrive'
+            self.human_drive = drive
 
 
 def main(args=None):

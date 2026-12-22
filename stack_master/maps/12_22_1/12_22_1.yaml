@@ -1,0 +1,6 @@
+image: 12_22_1.png
+resolution: 0.050000
+origin: [-1.123897, -1.977497, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
