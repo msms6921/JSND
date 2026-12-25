@@ -111,7 +111,8 @@ JOBS = {
         'launch': 'race.launch.xml',
         'new_map_ok': False,
         'fixed': {'sim': 'false'},
-        'opts': {'localization': r'^(pf|cartographer|kiss)$',
+        'opts': {'controller': r'^(pure_pursuit|mpc)$',
+                 'localization': r'^(pf|cartographer|kiss)$',
                  'gp_predictor': r'^(true|false)$'},
     },
 }
@@ -147,11 +148,13 @@ class Runner:
         flags = [map_name, '--preview']      # argv for 'script' jobs
         for k, v in spec.get('fixed', {}).items():
             args.append('%s:=%s' % (k, v))
+        if job == 'race':
+            opts = {'controller': 'pure_pursuit', **(opts or {})}
         for k, v in (opts or {}).items():
-            if v in (None, ''):
+            if v in (None, '') and k != 'controller':
                 continue
             pat = spec['opts'].get(k)
-            if pat is None or not re.match(pat, str(v)):
+            if pat is None or not re.fullmatch(pat, str(v)):
                 raise ValueError('잘못된 옵션: %s=%s' % (k, v))
             args.append('%s:=%s' % (k, v))
             if v == 'true':
@@ -188,6 +191,9 @@ class Runner:
             self.info = {'job': job, 'label': spec['label'], 'map': map_name,
                          'cmd': ' '.join(cmd), 'started': time.time(), 'rc': None,
                          'done': False}
+            if job == 'race':
+                self.info['controller'] = opts['controller']
+                self.info['label'] += ' · ' + ('MPCC' if opts['controller'] == 'mpc' else 'PP')
             proc = self.proc
         self._append('$ ' + ' '.join(cmd))
         threading.Thread(target=self._pump,

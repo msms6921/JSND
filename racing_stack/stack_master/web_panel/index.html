@@ -191,6 +191,15 @@
     <h2><span class="n">4</span>레이스 (실차)</h2>
     <p>race.launch.xml sim:=false, joy 포함.</p>
     <div class="opts">
+      <label>제어기
+        <select id="o_controller" aria-describedby="controllerNotice">
+          <option value="pure_pursuit">PP (Pure Pursuit)</option>
+          <option value="mpc">MPCC</option>
+        </select>
+      </label>
+    </div>
+    <p id="controllerNotice" role="status" hidden>현재 MPCC는 실차 실행을 지원하지 않아 launch 단계에서 중단됩니다.</p>
+    <div class="opts">
       <label>localization <select id="o_loc"><option>pf</option><option>cartographer</option><option>kiss</option></select></label>
       <label title="상대차 궤적 예측 (CPU 코어 0.6개 사용). 상대차 없는 타임트라이얼이면 false">gp_predictor <select id="o_gp"><option>false</option><option>true</option></select></label>
     </div>
@@ -360,6 +369,14 @@ $('#picker').addEventListener('change', async () => {
   loadMaps();
 });
 
+function updateController() {
+  const select = $('#o_controller');
+  select.disabled = !!(job && job.running && job.job === 'race');
+  if (select.disabled) select.value = job.controller;
+  $('#controllerNotice').hidden = select.value !== 'mpc';
+}
+$('#o_controller').addEventListener('change', updateController);
+
 document.querySelectorAll('button[data-job]').forEach(b => b.addEventListener('click', async () => {
   const j = b.dataset.job, map = j === 'mapping' ? $('#newMap').value.trim() : mapName();
   if (!map) return toast(j === 'mapping' ? '새 맵 이름을 입력하세요 (자동 버튼을 눌러도 됩니다)' : '위에서 맵을 선택하세요', true);
@@ -369,7 +386,7 @@ document.querySelectorAll('button[data-job]').forEach(b => b.addEventListener('c
              : j === 'clean' ? { smooth: $('#o_smooth').value.trim(), min_hole: $('#o_minhole').value.trim(),
                                  free_thresh: $('#o_free').value.trim(), close: $('#o_close').value.trim(), dry_run: b.dataset.dry }
              : j === 'build' ? {}
-             : { localization: $('#o_loc').value, gp_predictor: $('#o_gp').value };
+             : { controller: $('#o_controller').value, localization: $('#o_loc').value, gp_predictor: $('#o_gp').value };
   if (j === 'clean' && b.dataset.dry === 'false' &&
       !confirm(`maps/${map}/${map}.png 를 정리된 이미지로 바꿀까요?\n(원본은 ${map}_raw.png 에 보관되어 있어 언제든 다시 할 수 있어요)`)) return;
   if (j === 'mapping' && maps.some(m => m.name === map && m.has_yaml) &&
@@ -423,6 +440,7 @@ async function poll() {
     $('#btnStop').disabled = !run;
     $('#btnSave').disabled = !(run && job.job === 'mapping');
     document.querySelectorAll('button[data-job]').forEach(b => b.disabled = run);
+    updateController();
     if (typeof updYButtons === 'function' && yData) updYButtons();
     if (wasRunning && !run) {
       loadMaps();
