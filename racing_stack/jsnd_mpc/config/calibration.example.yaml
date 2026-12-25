@@ -1,0 +1,19 @@
+# 복사한 뒤 측정한 프로필의 값만 기입한다. 비워 둔 값은 기본 출처를 유지한다.
+# sim에도 같은 키를 쓸 수 있다. Gym 자체와 VESC 설정은 바뀌지 않는다.
+sim: {}
+jsnd_car:
+  mass_kg:
+  iz_kg_m2:
+  lf_m:
+  lr_m:
+  wheelbase_m:             # lf_m + lr_m 검산용. 축거 변경 시 함께 지정 [m]
+  mu:                      # 마찰계수 [1]
+  bf_per_rad:              # 전륜 B [rad⁻¹]
+  br_per_rad:              # 후륜 B [rad⁻¹]
+  cf:                      # 전륜 C [1]
+  cr:                      # 후륜 C [1]
+  df_n:                    # 전륜 축 전체 D [N]. 공란이면 정하중에서 계산
+  dr_n:                    # 후륜 축 전체 D [N]
+  drive_accel_max_mps2:    # 실효 구동 가속도 한계 [m/s²]
+  steering_rate_max_radps: # 실효 조향 속도 한계 [rad/s]
+  steering_max_rad:        # 실효 조향각 한계 [rad]

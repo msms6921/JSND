@@ -1,0 +1,51 @@
+# SIM commissioning assumptions, SI. First interval and command hold = 1 / hz.
+hz: 50
+horizon: 25
+near_steps: 9
+far_dt: 0.10
+dt: 0.05
+max_step: 0.004      # RK4 maximum internal step [s]
+margin: 0.05         # additional clearance beyond the vehicle outline [m]
+timeout_ms: 16       # includes reference generation and optimization
+odom_age: 0.10       # s
+strategy_age: 0.20   # s
+max_offset: 0.50     # m, start guarded re-entry at this local path distance
+max_projection_jump: 0.50  # m, discontinuous reference, not drift
+recovery_limit: 1.20      # m, reject distant paths at or above this distance
+recovery_exit: 0.10       # m, return to regular tracking below this error
+recovery_exit_heading: 0.20  # rad, also require alignment before accelerating
+recovery_heading: 1.05    # rad, max heading error to forward path tangent
+recovery_speed: 0.55      # m/s, additional cap, never raise a local limit
+recovery_steer: 0.32      # rad, reserve steering margin for Gym lag
+recovery_rate: 1.20       # rad/s, can unwind to zero rate in a single tick
+recovery_heading_weight: 10.0  # reduce overshoot while merging [per rad²]
+max_segment: 1.0     # m
+braking: 2.0         # m/s², reference envelope
+static_reaction_s: 0.15  # planner period (100 ms) + assumed transport/actuation reserve (50 ms)
+static_min_lookahead_m: 1.50  # retain near-field checks during braking
+speed_max: null      # no extra SIM cap. Set a positive m/s value to limit MPCC.
+track_lateral_accel: 3.5  # m/s², closed racing line curvature budget
+track_accel: 1.0           # m/s², forward reference acceleration over distance
+track_speed_lead: 0.50     # m/s above current vx to allow Gym to accelerate
+overtake_lateral_accel: 2.0  # m/s², curvature speed envelope for planner splines
+overtake_rate: 2.0           # rad/s, reserve room to unwind at Gym steering limit
+overtake_steer_ticks: 3      # Gym target window during rapid steering reversals
+steer_max: 0.34      # rad
+rate_max: 3.2        # rad/s
+accel_min: -3.0      # m/s²
+accel_max: 2.0       # m/s²
+delta_accel: 1.0     # m/s² per control cycle, first input
+delta_rate: 1.2      # rad/s per control cycle, first input
+friction: 1.0        # fraction of mu*g allowed at shooting nodes
+# Quadratic cost weights (per squared SI unit), terminal multiplier
+lag: 80.0
+contour: 55.0
+progress: 0.8        # reward per metre of virtual progress
+coupling: 4.0        # penalize divergence of progress rate and vx
+heading: 3.5
+speed: 5.0
+accel: 0.035
+steer_rate: 0.045
+accel_change: 0.04
+rate_change: 0.045
+terminal: 4.0

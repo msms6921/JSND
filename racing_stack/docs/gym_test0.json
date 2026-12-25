@@ -1,0 +1,132 @@
+[
+  {
+    "controller": "pure_pursuit",
+    "laps": 1,
+    "collision": false,
+    "elapsed_s": 20.5625,
+    "lap_time_s": 20.5625,
+    "progress_m": 41.68394319305061,
+    "decisions": 1029,
+    "speed_mean_mps": 1.977716280398408,
+    "lateral_rms_m": 0.08576861552749505,
+    "lateral_max_m": 0.23553126118277645,
+    "speed_rmse_mps": 0.157440192455092,
+    "steer_cmd_total_variation_rad": 5.440405630910679,
+    "compute_ms_p50_p95_max": [
+      0.4268689999662456,
+      0.47314400035247667,
+      71.93284200002381
+    ],
+    "period_overrun_fraction": 0.0009718172983479105,
+    "failures": 0,
+    "failure_reasons": {}
+  },
+  {
+    "controller": "mpc",
+    "laps": 1,
+    "collision": false,
+    "elapsed_s": 21.4,
+    "lap_time_s": 21.4,
+    "progress_m": 41.67517962117789,
+    "decisions": 1070,
+    "speed_mean_mps": 1.9483239221830806,
+    "lateral_rms_m": 0.00538237946395914,
+    "lateral_max_m": 0.016263914267099423,
+    "speed_rmse_mps": 0.26067798455420127,
+    "steer_cmd_total_variation_rad": 19.928000012656888,
+    "compute_ms_p50_p95_max": [
+      1.205316500090703,
+      1.4698570001201006,
+      1.92748399967968
+    ],
+    "period_overrun_fraction": 0.0,
+    "failures": 0,
+    "failure_reasons": {},
+    "profile": "sim",
+    "first_step": {
+      "samples": 1070,
+      "vx_rmse_mps": 0.0015968547197804722,
+      "vy_rmse_mps": 0.01423780405148503,
+      "r_rmse_radps": 0.09701296128820357,
+      "delta_rmse_rad": 0.02164832957955071,
+      "speed_accel_rmse_mps2": 0.06575979474406177,
+      "speed_accel_vs_cmd_rmse_mps2": 0.08749080967383996,
+      "steer_rate_rmse_radps": 1.0824164789775355
+    },
+    "solve_ms_p50_p95_max": [
+      0.984321999567328,
+      1.243672000055085,
+      1.569325000673416
+    ],
+    "left": {
+      "samples": 397,
+      "vx_mps": 1.9387974762201436,
+      "vy_mps": 0.08178112917893207,
+      "r_radps": 0.7877550183415255,
+      "Fyf_N": 4.986462122248716,
+      "Fyr_N": 3.9803104570419885
+    },
+    "right": {
+      "samples": 78,
+      "vx_mps": 1.9992201297580483,
+      "vy_mps": -0.054309189472398066,
+      "r_radps": -0.5430262869587658,
+      "Fyf_N": -3.9143440757801997,
+      "Fyr_N": -2.9190868112425017
+    }
+  },
+  {
+    "controller": "mpc",
+    "laps": 1,
+    "collision": false,
+    "elapsed_s": 21.3875,
+    "lap_time_s": 21.3875,
+    "progress_m": 41.651106107323926,
+    "decisions": 1070,
+    "speed_mean_mps": 1.948323174576652,
+    "lateral_rms_m": 0.005283299766955901,
+    "lateral_max_m": 0.014506902144765818,
+    "speed_rmse_mps": 0.2606779845806043,
+    "steer_cmd_total_variation_rad": 19.98871972435954,
+    "compute_ms_p50_p95_max": [
+      1.2030915004288545,
+      1.4835809999112826,
+      1.8298850000064704
+    ],
+    "period_overrun_fraction": 0.0,
+    "failures": 0,
+    "failure_reasons": {},
+    "profile": "jsnd_car",
+    "first_step": {
+      "samples": 1069,
+      "vx_rmse_mps": 0.0014999934592050514,
+      "vy_rmse_mps": 0.012507945128085349,
+      "r_rmse_radps": 0.10045375976795924,
+      "delta_rmse_rad": 0.021665303565899453,
+      "speed_accel_rmse_mps2": 0.06421998245138726,
+      "speed_accel_vs_cmd_rmse_mps2": 0.08609788736222898,
+      "steer_rate_rmse_radps": 1.0832651782949727
+    },
+    "solve_ms_p50_p95_max": [
+      0.9800180000638647,
+      1.2520540002242342,
+      1.5267159997165436
+    ],
+    "left": {
+      "samples": 397,
+      "vx_mps": 1.9387929296302542,
+      "vy_mps": 0.08193703139079088,
+      "r_radps": 0.7892764567394238,
+      "Fyf_N": 4.648108088187842,
+      "Fyr_N": 3.580045417744891
+    },
+    "right": {
+      "samples": 78,
+      "vx_mps": 1.999211997288844,
+      "vy_mps": -0.05463121189319301,
+      "r_radps": -0.5465053035593195,
+      "Fyf_N": -3.4370695976052024,
+      "Fyr_N": -2.661596512161876
+    }
+  }
+]

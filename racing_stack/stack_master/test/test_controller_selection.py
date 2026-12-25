@@ -1,0 +1,182 @@
+"""Expand Jazzy launch actions offline. No process or ROS participant is started."""
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+from launch import LaunchContext
+from launch.actions import ExecuteProcess, TimerAction
+from launch.launch_description_sources import AnyLaunchDescriptionSource
+from launch.substitutions import Command
+from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
+
+
+@pytest.fixture
+def expand(monkeypatch, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    calls = {}
+    params = {}
+    allow_mpc = False
+
+    def capture(node, context):
+        assert isinstance(node, Node)
+        name = node.node_name.removeprefix(Node.UNSPECIFIED_NODE_NAMESPACE)
+        assert name not in calls
+        calls[name] = params.pop(node.node_name, {})
+        if name in ('/state_machine', '/static_avoidance_planner'):
+            files = context.launch_configurations['global_params']
+            for file in files:
+                values = yaml.safe_load(Path(file).read_text())
+                calls[name].update(values[name[1:]]['ros__parameters'])
+        else:
+            assert not context.launch_configurations.get('global_params')
+        if name == '/ego_robot_state_publisher':
+            target = dict(node.expanded_remapping_rules)['/robot_description']
+            calls[name]['description_topic'] = '/' + target.lstrip('/')
+
+    def collect(node, values):
+        params.setdefault(node.node_name, {}).update(values)
+        return __file__  # existing placeholder, never executed
+
+    find = FindPackageShare.find
+
+    def source_share(sub, package):
+        if package == 'jsnd_mpc':
+            assert allow_mpc, 'PP must not resolve jsnd_mpc'
+            return str(root.parent / 'jsnd_mpc')
+        if package == 'stack_master':
+            return str(root)
+        if package == 'f1tenth_gym_ros':
+            return str(root.parent / 'race_utils/unicorn_gym/f1tenth_gym_ros')
+        if package == 'virtual_perception':
+            return str(root.parent / 'race_utils/unicorn_gym/virtual_perception')
+        return find(sub, package)
+
+    monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path))
+    monkeypatch.setattr(FindPackageShare, 'find', source_share)
+    monkeypatch.setattr(ExecuteProcess, 'execute', capture)
+    monkeypatch.setattr(TimerAction, 'execute', lambda *_: None)
+    monkeypatch.setattr(Command, 'perform', lambda *_: 'mock xacro')
+    monkeypatch.setattr(Node, '_create_params_file_from_dict', collect)
+
+    def run(**args):
+        nonlocal allow_mpc
+        allow_mpc = args.get('controller') == 'mpc'
+        context = LaunchContext()
+        context.launch_configurations.update({'map': 'test0', 'virtual': 'false', **args})
+        source = AnyLaunchDescriptionSource(str(root / 'launch/race.launch.xml'))
+
+        def visit(entity):
+            for child in entity.visit(context) or []:
+                visit(child)
+
+        visit(source.get_launch_description(context))
+
+    return run, calls
+
+
+@pytest.mark.parametrize('args,mpc', [
+    ({}, False),
+    ({'controller': 'pure_pursuit'}, False),
+    ({'controller': 'mpc'}, True),
+    ({'controller': 'mpc', 'vehicle_profile': 'jsnd_car', 'calibration_file': '/tmp/car.yaml'}, True)
+])
+def test_sim_exclusive(expand, args, mpc):
+    run, nodes = expand
+    run(sim='true', **args)
+    assert ('/mpc_controller' in nodes) is mpc
+    assert ('/controller_manager' in nodes) is not mpc
+    assert nodes['/bridge']['publish_mpc_state'] is mpc
+    assert nodes['/simple_mux']['out_topic'] == '/vesc/ackermann_cmd'
+    assert nodes['/simple_mux']['in_topic'] == '/vesc/high_level/ackermann_cmd'
+    assert nodes['/static_avoidance_planner']['evasion_distance'] == (.42 if mpc else .35)
+    assert nodes['/state_machine']['overtaking_ttl_sec'] == (1.8 if mpc else 1.)
+    if mpc:
+        waypoints = Path(nodes['/bridge']['map_path']).with_name('global_waypoints.json')
+        first = json.loads(waypoints.read_text())['global_traj_wpnts_iqp']['wpnts'][0]
+        assert [nodes['/bridge'][k] for k in ('sx', 'sy', 'stheta')] == pytest.approx(
+            [first['x_m'], first['y_m'], first['psi_rad']])
+        assert nodes['/mpc_controller'] == {
+            'sim': True,
+            'virtual': False,
+            'vehicle_profile': args.get('vehicle_profile', 'sim'),
+            'calibration_file': args.get('calibration_file', ''),
+        }
+    else:
+        assert {'sx', 'sy', 'stheta'}.isdisjoint(nodes['/bridge'])
+        assert nodes['/controller_manager']['sim'] is True
+        assert nodes['/controller_manager']['save_yaml_path'].endswith('/config/controller.yaml')
+
+
+def test_mpc_keeps_other_map_spawn(expand):
+    run, nodes = expand
+    run(map='test1', sim='true', controller='mpc')
+    assert {'sx', 'sy', 'stheta'}.isdisjoint(nodes['/bridge'])
+
+
+@pytest.mark.parametrize('virtual', [True, False])
+def test_opponent_model_requires_virtual_tf_source(expand, virtual):
+    run, nodes = expand
+    run(sim='true', controller='mpc', virtual=str(virtual).lower())
+    assert '/ego_robot_state_publisher' in nodes
+    assert ('/opp_robot_state_publisher' in nodes) is virtual
+    assert ('/opponent_vehicle' in nodes) is virtual
+    assert nodes['/mpc_controller']['virtual'] is virtual
+    if virtual:
+        assert nodes['/opponent_vehicle']['sim'] is True
+
+
+@pytest.mark.parametrize('args,reason', [
+    ({'controller': 'mpc'}, 'requires sim:=true'),
+    ({'controller': 'mpc', 'sim': 'false'}, 'requires sim:=true'),
+    ({'controller': 'mpcc', 'sim': 'true'}, 'controller'),
+    ({'controller': 'mpc', 'sim': 'true', 'vehicle_profile': 'typo'}, 'vehicle_profile'),
+])
+def test_reject_before_any_process(expand, args, reason):
+    run, nodes = expand
+    with pytest.raises(RuntimeError, match=reason):
+        run(**args)
+    assert not nodes
+
+
+def test_late_pitwall_can_receive_ego_description(expand):
+    run, nodes = expand
+    run(sim='true')
+    topic = nodes['/ego_robot_state_publisher']['description_topic']
+
+    def ego_models(displays):
+        for display in displays:
+            if display['Enabled']:
+                if (display['Class'].endswith('/RobotModel')
+                        and 'base_link' in display['Links']):
+                    yield display
+                yield from ego_models(display.get('Displays', []))
+
+    config = Path(__file__).resolve().parents[1] / 'config'
+    for name in ('pitwall.rviz', 'pitwall_race.rviz'):
+        manager = yaml.safe_load((config / name).read_text())['Visualization Manager']
+        model, = ego_models(manager['Displays'])
+        assert model['Visual Enabled'] and model['Links']['base_link']['Value']
+        assert model['Description Topic']['Value'] == topic
+        assert model['Description Topic']['Durability Policy'] == 'Transient Local'
+        close_up, = (view for view in manager['Views']['Saved'] if view['Name'] == 'Ego close-up')
+        assert close_up['Target Frame'] == 'base_link'
+
+
+def test_sim_pitwall_shows_mpcc_prediction_by_default():
+    config = Path(__file__).resolve().parents[1] / 'config' / 'pitwall.rviz'
+    manager = yaml.safe_load(config.read_text())['Visualization Manager']
+    assert manager['Global Options']['Fixed Frame'] == 'map'
+    controls, = (d for d in manager['Displays'] if d['Name'] == 'CONTROL')
+    prediction, = (d for d in controls['Displays'] if d['Name'] == 'MPCC prediction')
+    assert controls['Enabled'] and prediction['Enabled']
+    assert prediction['Class'] == 'rviz_default_plugins/MarkerArray'
+    assert prediction['Topic']['Value'] == '/mpc/prediction_markers'
+    views = manager['Views']
+    # Negative orthographic scale turns camera-facing labels upside down.
+    for camera in [views['Current'], *views['Saved']]:
+        if camera['Class'] == 'rviz_default_plugins/TopDownOrtho':
+            assert camera['Scale'] > 0, camera['Name']
+    view, = (v for v in views['Saved'] if v['Name'] == 'MPCC horizon')
+    assert view['Target Frame'] == 'base_link'

@@ -1,0 +1,7 @@
+# SIM MPCC overlay for race.launch.xml. PP keeps the original stack_master files.
+static_avoidance_planner:
+  ros__parameters:
+    evasion_distance: 0.42  # m, desired offset beyond the near edge of the box
+state_machine:
+  ros__parameters:
+    overtaking_ttl_sec: 1.8  # s, only while the overtake path stays valid

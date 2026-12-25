@@ -1,0 +1,45 @@
+profile,trial,initial_speed_mps,initial_error_m,settle_s,settle_travel_m,peak_recovery_speed_cmd_mps,final_error_m,collision,wall_clear,decisions,recovery_decisions,stop_decisions,stop_reasons
+sim,sim_yaml,0.0,0.74533,3.0875,1.572781,0.55,0.002928,False,True,300,162,0,
+sim,iqp_0_right_0.50m,0.0,0.5,2.75,1.348015,0.55,0.001191,False,True,300,140,0,
+sim,iqp_0_right_0.75m,0.0,0.75,3.475,1.685332,0.55,0.006433,False,True,300,182,0,
+sim,iqp_0_right_1.00m,0.0,1.0,4.125,2.000992,0.55,0.001837,False,True,300,214,0,
+sim,iqp_0_right_1.19m,0.0,1.19,4.55,2.220254,0.55,0.000919,False,True,300,240,0,
+sim,iqp_0_right_1.20m,0.0,1.2,,,0.0,1.2,False,True,300,0,300,local path too far or behind (300)
+sim,iqp_0_left_0.50m,0.0,0.499576,,,0.0,0.499576,False,False,300,0,300,recovery footprint intersects occupied or unknown map cell (300)
+sim,iqp_0_right_1.50m,0.0,1.5,,,0.0,1.5,False,True,300,0,300,local path too far or behind (300)
+sim,iqp_63_right_0.50m,0.0,0.5,2.3125,1.148879,0.55,0.002016,False,True,300,128,0,
+sim,iqp_63_left_0.50m,0.0,0.5,2.3,1.142003,0.55,0.002136,False,True,300,145,0,
+sim,sim_yaml,0.8,0.74533,3.075,1.690191,0.55,0.002553,False,True,300,162,0,
+sim,iqp_0_right_0.50m,0.8,0.5,2.925,1.51314,0.55,0.000464,False,True,300,155,0,
+sim,iqp_0_right_0.75m,0.8,0.75,3.675,1.850642,0.55,0.004344,False,True,300,190,0,
+sim,iqp_0_right_1.00m,0.8,1.0,4.3875,2.164889,0.55,0.001942,False,True,300,227,0,
+sim,iqp_63_right_0.50m,0.8,0.5,2.2375,1.242199,0.55,0.003225,False,True,300,124,0,
+sim,iqp_63_left_0.50m,0.8,0.5,2.7,1.316092,0.55,0.006179,False,True,300,157,8,recovery footprint intersects occupied or unknown map cell (1) / braking before recovery retry (7)
+sim,sim_yaml,1.5,0.74533,3.475,1.750529,0.55,0.004714,False,True,300,166,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+sim,iqp_0_right_0.50m,1.5,0.5,3.3,1.561599,0.55,0.006111,False,True,300,157,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+sim,iqp_0_right_0.75m,1.5,0.75,4.2875,1.889812,0.55,0.000446,False,True,300,211,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+sim,iqp_0_right_1.00m,1.5,1.0,5.0375,2.200021,0.55,0.003222,False,True,300,250,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+sim,iqp_63_right_0.50m,1.5,0.5,2.5375,1.267083,0.55,0.001482,False,True,300,125,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+sim,iqp_63_left_0.50m,1.5,0.5,2.6625,1.335831,0.55,0.006259,False,True,300,149,13,recovery footprint intersects occupied or unknown map cell (1) / braking before recovery retry (12)
+jsnd_car,sim_yaml,0.0,0.74533,3.1,1.579571,0.55,0.006749,False,True,300,162,0,
+jsnd_car,iqp_0_right_0.50m,0.0,0.5,2.7625,1.350484,0.55,9.4e-05,False,True,300,141,0,
+jsnd_car,iqp_0_right_0.75m,0.0,0.75,3.4875,1.684741,0.55,0.002117,False,True,300,182,0,
+jsnd_car,iqp_0_right_1.00m,0.0,1.0,4.1375,2.00211,0.55,0.000437,False,True,300,215,0,
+jsnd_car,iqp_0_right_1.19m,0.0,1.19,4.575,2.22538,0.55,0.001607,False,True,300,238,0,
+jsnd_car,iqp_0_right_1.20m,0.0,1.2,,,0.0,1.2,False,True,300,0,300,local path too far or behind (300)
+jsnd_car,iqp_0_left_0.50m,0.0,0.499576,,,0.0,0.499576,False,False,300,0,300,recovery footprint intersects occupied or unknown map cell (300)
+jsnd_car,iqp_0_right_1.50m,0.0,1.5,,,0.0,1.5,False,True,300,0,300,local path too far or behind (300)
+jsnd_car,iqp_63_right_0.50m,0.0,0.5,2.3125,1.148879,0.55,0.000325,False,True,300,127,0,
+jsnd_car,iqp_63_left_0.50m,0.0,0.5,2.45,1.224502,0.55,0.002951,False,True,300,152,0,
+jsnd_car,sim_yaml,0.8,0.74533,3.0875,1.69486,0.55,0.004335,False,True,300,162,0,
+jsnd_car,iqp_0_right_0.50m,0.8,0.5,2.9125,1.500647,0.55,0.003286,False,True,300,155,0,
+jsnd_car,iqp_0_right_0.75m,0.8,0.75,3.7,1.852334,0.55,0.002048,False,True,300,191,0,
+jsnd_car,iqp_0_right_1.00m,0.8,1.0,4.7125,2.171536,0.55,0.00183,False,True,300,243,0,
+jsnd_car,iqp_63_right_0.50m,0.8,0.5,2.2375,1.242199,0.55,0.003354,False,True,300,124,0,
+jsnd_car,iqp_63_left_0.50m,0.8,0.5,2.625,1.273375,0.55,0.00419,False,True,300,151,8,recovery footprint intersects occupied or unknown map cell (1) / braking before recovery retry (7)
+jsnd_car,sim_yaml,1.5,0.74533,3.4875,1.753915,0.55,0.005144,False,True,300,166,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+jsnd_car,iqp_0_right_0.50m,1.5,0.5,3.2875,1.54369,0.55,0.003207,False,True,300,159,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+jsnd_car,iqp_0_right_0.75m,1.5,0.75,4.3375,1.90442,0.55,0.001513,False,True,300,214,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+jsnd_car,iqp_0_right_1.00m,1.5,1.0,5.05,2.207042,0.55,0.001693,False,True,300,249,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+jsnd_car,iqp_63_right_0.50m,1.5,0.5,2.5625,1.280833,0.55,0.006185,False,True,300,125,13,recovery prediction not closing on local path (1) / braking before recovery retry (12)
+jsnd_car,iqp_63_left_0.50m,1.5,0.5,2.675,1.342706,0.55,0.003913,False,True,300,149,13,recovery footprint intersects occupied or unknown map cell (1) / braking before recovery retry (12)

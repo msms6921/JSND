@@ -1,0 +1,18 @@
+# 프로필과 공통 모델 가정. 원본은 stack_master/config/<directory> 아래의
+# dynamics.yaml(운동학·동역학 모델)과 racecar_f110.ini(타이어 B, C 계획값).
+# 전환 속도 [m/s]는 Gym의 0.5 m/s 분기 주변에서 부드럽게 연결하기 위한 가정.
+low_mps: 0.3
+high_mps: 0.7
+sim:
+  directory: SIM
+  # 축거 검산용 [m]. 실제 예측 축거는 선택한 lf + lr.
+  wheelbase_m: 0.33020
+jsnd_car:
+  directory: CAR
+  wheelbase_m: 0.324
+  # 팀 Notion 자동차 하드웨어 실측 수치. 차체 외곽 표시·진단용 [m].
+  measured:
+    length_m: 0.530
+    width_m: 0.290
+  # 섀시 메모 및 구매 기록. 실제 장착 여부 미확인, 예측에 미사용.
+  battery: "11.1 V 3S 8000 mAh 120C LiPo x1 (purchase list, unverified)"

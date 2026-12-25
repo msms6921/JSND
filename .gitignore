@@ -1,8 +1,4 @@
-# This meta-repo carries only orchestration (unicorn.repos, CI, build scripts).
-# Component repos are imported by vcstool into the PARENT workspace's src/ as
-# siblings (see build scripts) — they are never nested inside this repo.
-
-# colcon build artifacts (should not appear here, but ignore defensively)
+# colcon output in the workspace and its packages
 build/
 install/
 log/
@@ -10,6 +6,7 @@ log/
 # Python
 *.pyc
 __pycache__/
+.pytest_cache/
 *.egg
 *.egg-info/
 dist/
@@ -24,16 +21,16 @@ dist/
 COLCON_IGNORE
 
 # container platform-test transient logs (keep .docker/results.txt + scripts)
-.docker/build_*.log
-.docker/smoke_*.log
-.docker/driver_*.out
-.docker/colcon_build.log
+/racing_stack/.docker/build_*.log
+/racing_stack/.docker/smoke_*.log
+/racing_stack/.docker/driver_*.out
+/racing_stack/.docker/colcon_build.log
 # old docker/ dir superseded by .docker/ (kept on disk only while a build runs)
-/docker/
+/racing_stack/docker/
 
 # rosbag recordings (local debugging only; keep the folder, ignore contents)
-/bags/*
-!/bags/.gitkeep
+/racing_stack/bags/*
+!/racing_stack/bags/.gitkeep
 
 # lap_analyser lap-time logs (generated output; local only)
-race_utils/f110_utils/nodes/lap_analyser/data/
+/racing_stack/race_utils/f110_utils/nodes/lap_analyser/data/
