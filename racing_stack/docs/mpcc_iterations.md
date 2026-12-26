@@ -61,7 +61,6 @@ Gym의 조향 PID는 작은 오차에도 한 번에 약 0.04 rad를 움직인다
 
 ```bash
 cd ~/JSND/racing_stack
-source jsnd_mpc/scripts/sim_env.bash
 export PYTHONPATH="$PWD/jsnd_mpc:$PYTHONPATH"
 for speed in 2 3 4; do
   /usr/bin/python3 jsnd_mpc/tools/gym_compare.py --controller mpc --laps 3 --speed-cap "$speed"

@@ -5,6 +5,9 @@
   config shipped in stack_master. More tools may be added here later.
 -->
 <launch>
+  <arg name="sim" default="false" description="Join the local SIM instead of the networked car"/>
+  <!-- A remote car pitwall uses its own laptop Wi-Fi profile. -->
+  <include file="$(find-pkg-share stack_master)/launch/stack_environment.launch.py" if="$(var sim)"/>
   <arg name="race" default="false"
        description="Load the slim RACE-TIME config (config/pitwall_race.rviz, 7 subscriptions) instead of the full one (25). Every enabled display is a topic the CAR has to serialise and push over WiFi, and a connected pitwall was enough to starve the control loop -- the car lagged, stopped and hit a wall while a 15-minute run with pitwall closed was clean. Use race:=true while the car is DRIVING; the full config is for a stationary car in the pits."/>
   <let name="default_cfg" value="$(find-pkg-share stack_master)/config/pitwall_race.rviz" if="$(var race)"/>

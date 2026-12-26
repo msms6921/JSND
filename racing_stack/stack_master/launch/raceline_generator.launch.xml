@@ -15,6 +15,7 @@
 <launch>
   <arg name="map"                                  description="Map name (folder in stack_master/maps/)"/>
   <arg name="sim"                default="false"   description="Pick SIM vs CAR racecar_version/config"/>
+  <include file="$(find-pkg-share stack_master)/launch/stack_environment.launch.py"/>
   <arg name="gb_conf_path"       default="$(find-pkg-share stack_master)/config/global_planner_params.yaml"
        description="ROS params YAML for the global planner node"/>
   <arg name="reverse"            default="false"   description="Reverse raceline direction"/>

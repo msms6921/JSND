@@ -16,6 +16,8 @@
 <launch>
   <arg name="map"          description="Map name (folder in stack_master/maps/)"/>
   <arg name="sim"          default="false" description="Use simulator (true) or real hardware (false)"/>
+  <!-- Outside the scoped sensor groups so race, quali and final inherit it too. -->
+  <include file="$(find-pkg-share stack_master)/launch/stack_environment.launch.py"/>
   <arg name="publish_mpc_state" default="false" description="Publish the SIM-only body state for MPCC"/>
   <arg name="localization" default="cartographer"    description="gt (sim) | cartographer | pf (real)"/>
   <arg name="virtual"      default="$(var sim)" description="Inject virtual opponent/obstacles (scan overlay etc.); on by default in sim, off on the real car"/>

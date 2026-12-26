@@ -59,7 +59,7 @@ colcon build --symlink-install --base-paths racing_stack/{stack_master,state_mac
 source install/local_setup.bash
 ```
 
-SIM 전용 터미널에서 아래 설정을 불러온다. 이 PC의 별도 xacro·Gym 경로와 [루프백 전용 도메인](docs/mpcc.md#sim-실행)을 적용한다. 각 실행 사이에 Ctrl+C로 종료한다.
+일반 JSND 터미널에서 바로 실행한다. `sim:=true`가 [로컬 통신 및 Gym 설정](docs/mpcc.md#sim-실행)을 적용한다. [Jetson 비교 결과](docs/dds_benchmark.md)에 따라 실차와 SIM 모두 CycloneDDS와 도메인 173을 사용한다. 각 실행 사이에 Ctrl+C로 종료한다.
 `test0`에서 MPCC는 첫 경로점에 정지 상태로 배치된다. RViz의 pitwall에 `MPCC ready`가 뜨면 **Ego control → Keyboard**를 선택하고 **A**로 자율주행을 승인한다. 방향키를 놓고 **H**를 누르면 수동으로 돌아간다. **Views → Ego close-up**을 더블클릭하면 차량이 확대된다.
 
 **Views → MPCC horizon**을 더블클릭하면 차량을 따라가며 앞으로 1.97초의 [예측 궤적과 차체 이동 범위](docs/mpcc.md#rviz-예측-표시)를 볼 수 있다. MPCC의 고정 2 m/s 상한은 해제했다. [설정](jsnd_mpc/config/controller.yaml)의 `speed_max: null`에서 구간별 속도와 곡률, 가감속에 따라 목표가 바뀐다.
@@ -68,7 +68,6 @@ SIM의 MPCC는 현재 기준 경로에서 0.50 m 이상 1.20 m 미만 벗어나�
 
 ```bash
 cd ~/JSND
-source racing_stack/jsnd_mpc/scripts/sim_env.bash
 ros2 launch stack_master race.launch.xml map:=test0 sim:=true controller:=mpc
 # PP로 복귀할 때
 ros2 launch stack_master race.launch.xml map:=test0 sim:=true
@@ -140,10 +139,11 @@ Jazzy rmw_cyclonedds의 기본 discovery 설정은 자동 participant 인덱스 
 이는 rqt 플러그인 로딩 실패보다 앞선 DDS 노드 초기화 실패입니다.
 [ROS Jazzy RMW 소스](https://github.com/ros2/rmw_cyclonedds/blob/jazzy/rmw_cyclonedds_cpp/src/rmw_node.cpp)에서 기본값을 확인했습니다.
 
-저장소에 원래 있던 `cyclonedds.xml`은 `ParticipantIndex=none`을 지정합니다.
-이 파일을 `.bashrc`의 `CYCLONEDDS_URI`로 읽도록 복구했습니다. 별도 스크립트나
-launch 변경, 재빌드 없이 새 프로세스에 적용됩니다. 기존 실행 중인 프로세스의
-환경은 바뀌지 않으므로 이후 실행 터미널에서 `.bashrc`를 다시 불러오세요.
+실차용 [cyclonedds.xml](cyclonedds.xml)과 [SIM용 설정](stack_master/config/SIM/cyclonedds.xml)은
+모두 `ParticipantIndex=none`을 지정합니다. 기존 설치에서는 `colcon build --symlink-install --packages-select stack_master`로
+새 런치 파일과 두 설정을 한 번 설치합니다. `race`, `quali`, `final`은 공통
+[런치 설정](stack_master/launch/stack_environment.launch.py)에서 모드별 파일을 선택합니다.
+같은 터미널에서 다음 실행으로 바꿔도 이전 런치의 설정이 셸에 남지 않습니다.
 
 기존 설정은 loopback과 노트북 통신용 WiFi를 선택합니다. 다른 PC용 optional interface가
 없다는 안내가 출력될 수 있지만 필수 인터페이스 오류는 아닙니다.

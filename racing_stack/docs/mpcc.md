@@ -32,22 +32,19 @@ source install/local_setup.bash
 
 ## SIM 실행
 
-**실차 환경과 분리한다.** 각 터미널에서 아래 설정을 적용한다. 예시의 197은 실차와 다른 미사용 도메인이어야 한다. 기존 셸의 DDS 설정을 영구 변경하지 않는다. 이 예시는 Fast DDS의 UDPv4 인터페이스를 루프백으로 제한하고 다수 노드 검색을 위해 초기 피어 범위를 넓힌다.
-
-```bash
-cd ~/JSND
-source racing_stack/jsnd_mpc/scripts/sim_env.bash
-command -v xacro
-ros2 node list --no-daemon
-```
-
-[sim_env.bash](../jsnd_mpc/scripts/sim_env.bash)는 현재 터미널에만 Jazzy와 워크스페이스, 루프백 전용 DDS 설정을 적용한다. 이 PC처럼 `~/.local/share/jsnd-cuda/python`에 별도 설치된 Gym 모듈과 xacro 실행 파일이 있으면 경로도 연결한다. `source install/setup.bash`만 실행하면 이 경로가 빠질 수 있다. 일반 Jazzy 환경에서 xacro가 없다면 README의 `ros-jazzy-xacro` 의존성을 확인한다.
-
-첫 실행 전 해당 도메인이 비어 있는지 확인한다. 기본 SIM은 가상 상대차와 장애물 기능을 켠다. 아래 명령으로 시작하면 RViz에서 이 기능을 사용할 수 있다.
+일반 ROS 2 Jazzy 및 JSND 워크스페이스가 로드된 터미널에서 실행한다. 기본 SIM은 가상 상대차, 장애물 기능과 RViz를 켠다.
 
 ```bash
 ros2 launch stack_master race.launch.xml map:=test0 sim:=true controller:=mpc
 ```
+
+실차와 SIM 모두 CycloneDDS와 `ROS_DOMAIN_ID=173`을 사용한다. [공통 설정](../stack_master/launch/stack_environment.launch.py)이 노드를 시작하기 전에 다음 항목을 선택한다.
+
+- 실차는 [차량 설정](../cyclonedds.xml)으로 기존 Wi-Fi 관제 연결을 유지한다.
+- SIM은 [루프백 설정](../stack_master/config/SIM/cyclonedds.xml)으로 인터페이스를 `127.0.0.1`로 한정한다. 같은 장비의 실차 노드와도 구분하도록 발견 태그 `jsnd_sim`을 쓴다. 한 PC에서 SIM 두 개를 동시에 띄우면 같은 토픽을 공유하므로 한 번에 하나만 실행한다.
+- SIM에서만 `OPENBLAS_NUM_THREADS=1`과 `PYGLET_SHADOW_WINDOW=false`를 설정한다. `~/.local/share/jsnd-cuda/python`에 별도로 설치한 Gym과 xacro도 지원한다. 실행한 셸의 설정은 바뀌지 않는다.
+
+일반 셸의 ROS CLI는 실차 프로필을 사용한다. SIM 조회와 기록은 [검증과 기록](#검증과-기록)을 참고한다.
 
 가상 상대차와 장애물 노드까지 끄고 비교할 때는 아래 네 명령 중 하나만 실행한다. 교체할 때 Ctrl+C로 이전 세션을 종료한다. 첫 번째와 두 번째가 PP 원복 방법이다.
 
@@ -81,7 +78,7 @@ Gym이 여는 RViz에서 **Displays → CONTROL → MPCC prediction**이 기본�
 제어는 50 Hz, 표시는 약 10 Hz다. 정지 명령을 보내면 기존 예측을 지운다. 발행이 끊겨도 마커는 0.3초 후 만료된다. 별도 RViz에서는 Fixed Frame을 `map`으로 지정하고 위 MarkerArray를 추가한다. `/mpc/reference_path`와 `/mpc/predicted_path`는 Path, `/mpc/footprint`는 Marker로 비교할 수 있다. 별도 pitwall 창이 필요할 때만 아래 명령을 쓴다.
 
 ```bash
-ros2 launch stack_master pitwall.launch.xml race:=false
+ros2 launch stack_master pitwall.launch.xml sim:=true race:=false
 ```
 
 ## MPCC 주행 속도
@@ -99,7 +96,6 @@ ros2 launch stack_master pitwall.launch.xml race:=false
 
 ```bash
 cd ~/JSND
-source racing_stack/jsnd_mpc/scripts/sim_env.bash
 /usr/bin/python3 racing_stack/jsnd_mpc/tools/gym_compare.py --controller mpc --sectors --laps 3
 /usr/bin/python3 racing_stack/jsnd_mpc/tools/gym_compare.py --controller mpc --laps 3
 ```
@@ -167,17 +163,19 @@ pitwall에는 `MPCC low-speed re-entry`, `MPCC ready` 또는 `MPCC stop`과 정�
 
 ## 검증과 기록
 
-[Gym 비교와 복귀 시험](mpcc_benchmark.md)을 참고한다. 아래는 JSND 루트에서 SIM 환경을 불러온 뒤 실행한다.
+[Gym 비교와 복귀 시험](mpcc_benchmark.md)을 참고한다. 아래는 JSND 루트에서 실행한다. SIM 토픽은 같은 PC의 일반 JSND 터미널에서 명령별로 SIM 프로필을 지정한다. `--no-daemon`은 실차 프로필로 실행 중인 CLI 데몬을 우회한다.
 
 ```bash
 /usr/bin/python3 -m pytest -q racing_stack/jsnd_mpc/test racing_stack/jsnd_mpc/test_ros racing_stack/stack_master/test
-ros2 topic echo /mpc/diagnostics --once --full-length --no-daemon
+CYCLONEDDS_URI="file://$PWD/racing_stack/stack_master/config/SIM/cyclonedds.xml" \
+  ros2 topic echo /mpc/diagnostics --once --full-length --no-daemon
 ```
 
 잔차 데이터가 필요하면 별도 터미널에서 비동기 기록한다. 모드 판별과 입력 검증을 위해 mux 출력과 조작 토픽도 남긴다.
 
 ```bash
-ros2 bag record -o "bags/jsnd_mpcc_$(date +%Y%m%d_%H%M%S)" \
+CYCLONEDDS_URI="file://$PWD/racing_stack/stack_master/config/SIM/cyclonedds.xml" \
+  ros2 bag record -o "bags/jsnd_mpcc_$(date +%Y%m%d_%H%M%S)" \
   /mpc/parameters /mpc/diagnostics /mpc/residual /mpc/sim_state \
   /mpc/reference_path /mpc/predicted_path /mpc/footprint /mpc/prediction_markers \
   /car_state/odom /car_state/odom_frenet /behavior_strategy /global_waypoints_scaled \

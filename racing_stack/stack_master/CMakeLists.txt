@@ -23,6 +23,10 @@ install(DIRECTORY
   config
   DESTINATION share/${PROJECT_NAME}/
 )
+# Keep the Jetson and the shell tools on the same vehicle network profile.
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../cyclonedds.xml"
+  DESTINATION share/${PROJECT_NAME}/config/CAR
+)
 
 # Install maps directory
 install(DIRECTORY

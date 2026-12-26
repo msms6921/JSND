@@ -21,7 +21,10 @@
   <depend>robot_localization</depend>
   <depend>std_srvs</depend>
 
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
   <exec_depend>controller</exec_depend>
+  <exec_depend>rmw_cyclonedds_cpp</exec_depend>
   <exec_depend>pitwall</exec_depend>
   <exec_depend>odom_calib</exec_depend>
   <exec_depend>vesc_driver</exec_depend>

@@ -98,15 +98,10 @@ _urs_filter_path() {
 export PATH="$(_urs_filter_path "$PATH")"
 
 # --- 2) middleware + ROS domain ---
-# CycloneDDS is far lighter than the default FastDDS on this many-node single-host
-# graph: FastDDS busy-spins a whole core (~22 Hz sim), CycloneDDS idles at ~21%
-# CPU and hits the full 80 Hz. IMPORTANT: `conda activate` clears
-# RMW_IMPLEMENTATION, so it must be (re)set AFTER activation — that is the whole
-# reason this lives in a sourced script instead of ~/.bashrc.
+# Match stack_master after conda activation resets RMW_IMPLEMENTATION.
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file://$_URS_REPO/cyclonedds.xml"
-
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-1}"
+export ROS_DOMAIN_ID=173
 
 # --- 3) colcon workspace overlay + gym raycaster dir ---
 # Use local_setup, not setup.  setup.* remembers the underlay that was active when

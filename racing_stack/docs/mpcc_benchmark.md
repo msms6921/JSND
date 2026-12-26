@@ -43,7 +43,6 @@ IQP 63 왼쪽에서 1.5 m/s로 시작하면 42회 복귀 명령 후 acados가 �
 
 ```bash
 cd ~/JSND/racing_stack
-source jsnd_mpc/scripts/sim_env.bash
 /usr/bin/python3 jsnd_mpc/tools/gym_compare.py --controller both --speed-cap 2 --laps 3
 /usr/bin/python3 jsnd_mpc/tools/gym_compare.py --controller mpc --speed-cap 3 --laps 3
 /usr/bin/python3 jsnd_mpc/tools/gym_compare.py --controller mpc --speed-cap 4 --laps 3

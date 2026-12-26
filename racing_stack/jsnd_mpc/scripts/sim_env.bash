@@ -1,4 +1,5 @@
-# Source in a SIM-only Bash terminal. Never edit user startup files or overlays.
+# Optional compatibility helper for CLI tools in older SIM workflows.
+# stack_master now configures its own launch process for sim:=true.
 _jsnd_load_sim_env() {
     local repo ws deps
     repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)" || return 1
@@ -26,10 +27,11 @@ _jsnd_load_sim_env() {
         echo "SIM 실행에 xacro가 필요합니다. ros-jazzy-xacro 설치를 확인하세요." >&2
         return 1
     fi
-    unset ROS_LOCALHOST_ONLY ROS_STATIC_PEERS ROS_DISCOVERY_SERVER CYCLONEDDS_URI
-    export ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-    export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-    export FASTRTPS_DEFAULT_PROFILES_FILE="$repo/jsnd_mpc/config/loopback.xml"
+    unset ROS_LOCALHOST_ONLY ROS_STATIC_PEERS ROS_DISCOVERY_SERVER
+    unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+    export ROS_DOMAIN_ID=173 ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT
+    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    export CYCLONEDDS_URI="file://$repo/stack_master/config/SIM/cyclonedds.xml"
     export RAYCASTER_DIR="$repo/race_utils/raycaster"
     export PYGLET_SHADOW_WINDOW=false OPENBLAS_NUM_THREADS=1
 }

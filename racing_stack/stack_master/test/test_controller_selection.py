@@ -1,6 +1,10 @@
 """Expand Jazzy launch actions offline. No process or ROS participant is started."""
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlparse
+from xml.etree import ElementTree
 
 import pytest
 import yaml
@@ -16,6 +20,7 @@ from launch_ros.substitutions import FindPackageShare
 def expand(monkeypatch, tmp_path):
     root = Path(__file__).resolve().parents[1]
     calls = {}
+    environments = {}
     params = {}
     allow_mpc = False
 
@@ -23,6 +28,7 @@ def expand(monkeypatch, tmp_path):
         assert isinstance(node, Node)
         name = node.node_name.removeprefix(Node.UNSPECIFIED_NODE_NAMESPACE)
         assert name not in calls
+        environments[name] = context.environment.copy()
         calls[name] = params.pop(node.node_name, {})
         if name in ('/state_machine', '/static_avoidance_planner'):
             files = context.launch_configurations['global_params']
@@ -51,6 +57,8 @@ def expand(monkeypatch, tmp_path):
             return str(root.parent / 'race_utils/unicorn_gym/f1tenth_gym_ros')
         if package == 'virtual_perception':
             return str(root.parent / 'race_utils/unicorn_gym/virtual_perception')
+        if package == 'vesc_ackermann':
+            return str(root.parent / 'sensor/vesc/vesc_ackermann')
         return find(sub, package)
 
     monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path))
@@ -60,20 +68,73 @@ def expand(monkeypatch, tmp_path):
     monkeypatch.setattr(Command, 'perform', lambda *_: 'mock xacro')
     monkeypatch.setattr(Node, '_create_params_file_from_dict', collect)
 
-    def run(**args):
+    def run(launch_file='race.launch.xml', **args):
         nonlocal allow_mpc
         allow_mpc = args.get('controller') == 'mpc'
         context = LaunchContext()
         context.launch_configurations.update({'map': 'test0', 'virtual': 'false', **args})
-        source = AnyLaunchDescriptionSource(str(root / 'launch/race.launch.xml'))
+        source = AnyLaunchDescriptionSource(str(root / 'launch' / launch_file))
 
         def visit(entity):
             for child in entity.visit(context) or []:
                 visit(child)
 
-        visit(source.get_launch_description(context))
+        # LaunchContext.environment points to os.environ, even during offline expansion.
+        with patch.dict(os.environ):
+            visit(source.get_launch_description(context))
+        return environments
 
     return run, calls
+
+
+@pytest.mark.parametrize('sim', ['true', 'false'])
+def test_stack_dds_at_every_node(expand, sim, monkeypatch):
+    # Simulate an old SIM terminal or a stale IDE environment.
+    monkeypatch.setenv('ROS_DOMAIN_ID', '197')
+    monkeypatch.setenv('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp')
+    monkeypatch.setenv('CYCLONEDDS_URI', 'file:///missing/cyclonedds.xml')
+    monkeypatch.setenv('FASTRTPS_DEFAULT_PROFILES_FILE', '/missing/loopback.xml')
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    monkeypatch.setenv('ROS_STATIC_PEERS', '192.0.2.1')
+    monkeypatch.delenv('OPENBLAS_NUM_THREADS', raising=False)
+    run, _ = expand
+    envs = run(sim=sim)
+    assert {'/simple_mux', '/controller_manager', '/state_machine'} <= envs.keys()
+    assert ('/bridge' in envs) is (sim == 'true')
+    assert len({e['CYCLONEDDS_URI'] for e in envs.values()}) == 1
+    for env in envs.values():
+        assert env['ROS_DOMAIN_ID'] == '173'
+        assert env['RMW_IMPLEMENTATION'] == 'rmw_cyclonedds_cpp'
+        assert 'ROS_LOCALHOST_ONLY' not in env
+        assert 'FASTRTPS_DEFAULT_PROFILES_FILE' not in env
+    env = envs['/simple_mux']
+    profile = ElementTree.parse(urlparse(env['CYCLONEDDS_URI']).path)
+    interfaces = profile.findall('.//{*}NetworkInterface')
+    if sim == 'true':
+        assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] == 'SYSTEM_DEFAULT'
+        assert 'ROS_STATIC_PEERS' not in env
+        assert env['OPENBLAS_NUM_THREADS'] == '1'
+        assert [i.get('address') for i in interfaces] == ['127.0.0.1']
+        assert profile.findtext('.//{*}Tag') == 'jsnd_sim'
+    else:
+        assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] == 'SUBNET'
+        assert 'OPENBLAS_NUM_THREADS' not in env
+        assert any(i.get('name') for i in interfaces)
+        assert profile.find('.//{*}Tag') is None
+
+
+@pytest.mark.parametrize('sim', ['true', 'false'])
+def test_pitwall_profile(expand, sim, monkeypatch):
+    monkeypatch.setenv('CYCLONEDDS_URI', 'file:///operator/laptop.xml')
+    run, _ = expand
+    envs = run('pitwall.launch.xml', sim=sim)
+    assert '/rviz2' in envs
+    for env in envs.values():
+        if sim == 'true':
+            assert env['CYCLONEDDS_URI'].endswith('/SIM/cyclonedds.xml')
+            assert env['ROS_DOMAIN_ID'] == '173'
+        else:
+            assert env['CYCLONEDDS_URI'] == 'file:///operator/laptop.xml'
 
 
 @pytest.mark.parametrize('args,mpc', [
