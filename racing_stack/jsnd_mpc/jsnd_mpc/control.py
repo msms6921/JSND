@@ -14,6 +14,7 @@ from .vehicle import load_vehicle, vesc_forward_limit
 # Return from the track edge: extra corridor for the predicted overshoot, how
 # deep the margin may be violated, and where the regular corridor resumes [m].
 EDGE_ROOM, EDGE_MAX, EDGE_HOLD, EDGE_END = .10, .25, 1., 2.
+STALL_SPEED, COAST = .30, -.5   # m/s, m/s²: CAR launch range, mild deceleration
 EDGE_TICKS = 20   # solves with the wider corridor after the margin made one infeasible
 
 
@@ -34,6 +35,7 @@ def settings(vehicle, directory=None):
             or type(c['near_steps']) is not int or not 0 < c['near_steps'] < c['horizon']-1
             or not c['dt'] <= c['far_dt'] <= .2
             or c['timeout_ms'] >= 1000/c['hz'] or c['friction'] > 1
+            or c['steer_delay'] > .2 or c['car_launch_speed'] > 1.5 or c['car_speed_lead'] > .5
             or max(c['strategy_age'], c['odom_age']) > 0.5):
         raise ValueError('invalid MPCC settings or timeout exceeds control period')
     for key, cap in [('speed_max', vehicle.v_max), ('steer_max', vehicle.steer_max),
@@ -116,6 +118,9 @@ class Control:
         self.edge_ticks = 0       # survives reset(), or a stopped car would never leave
         self.returning = False    # hold the edge speed until settled on the line again
         self.solver = Solver(vehicle, c, self.times)
+        # The regular weights answer centimetre localization noise with steering.
+        self.line_solver = Solver(vehicle, dict(c, steer_rate=c['car_steer_rate'],
+                                                rate_change=c['car_rate_change']), self.times) if hardware else None
         # Preallocate the same OCP with a tighter rate bound. A delayed wheel
         # reaching its stop can otherwise invalidate the next input slew bound.
         self.overtake_solver = Solver(vehicle, dict(c, rate_max=c['overtake_rate']), self.times)
@@ -131,21 +136,28 @@ class Control:
             'max_offset', 'max_segment', 'braking', 'max_projection_jump',
             'recovery_limit', 'recovery_exit', 'recovery_heading', 'recovery_exit_heading',
             'recovery_speed', 'overtake_lateral_accel', 'track_lateral_accel',
-            'track_accel', 'track_speed_lead')})
+            'track_accel', 'track_speed_lead')},
+            launch_speed=self.cfg['car_launch_speed'] if self.hardware else 0.)
 
     def issue(self, z, u, cap, recovering, overtaking, speed_target, steer_target):
         """Platform command (speed, steer, steer target) for one input. No state changes."""
         c = self.cfg
         limit = c['recovery_steer'] if recovering else c['steer_max']
         if self.hardware:
-            # Use the same launch allowance as the reference. Keep the
-            # tighter wheel-speed tracking window once the car is moving.
             h = self.times[0]
-            base = z[3] if speed_target is None else speed_target
-            if u[0] <= 0:
-                base = min(base, z[3])
             step = h*u[0]
-            ceiling = max(c['track_speed_lead'], z[3]+.10+step)
+            base = z[3] if speed_target is None else speed_target
+            if u[0] > 0:
+                # The motor stalls below about 0.15 m/s if it is asked for a
+                # low speed. Skip the slow ramp and keep a clear speed error.
+                if z[3] < STALL_SPEED:
+                    base = max(base, c['track_speed_lead'])
+            elif u[0] > COAST:
+                # Give up the lead gradually, or each sign change is a jerk.
+                base = min(base, max(z[3], base-h*c['accel_max']))
+            else:
+                base = min(base, z[3])
+            ceiling = max(c['car_launch_speed'], z[3]+c['car_speed_lead']+step)
             speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, cap)))
             steer = float(np.clip(z[6]+h*u[1], -limit, limit))
             return speed, steer, steer
@@ -253,7 +265,7 @@ class Control:
         return result
 
     def _run(self, z, strategy, frenet=None, track_length=None, recovery_map=None, track=None,
-             history=(), deadline=None):
+             history=(), deadline=None, lead=None):
         start = monotonic()
         c = self.cfg
         if deadline is None:
@@ -262,6 +274,9 @@ class Control:
             if hypot(z[3], z[4]) > .025 or abs(z[6]) > .025:
                 raise ValueError('braking before recovery retry')
             self.wait_for_stop = False
+        if lead is not None and recovery_map is not None:
+            # Motion that earlier commands already fixed, from the measured pose.
+            recovery_map.check(lead, self.body_length, self.body_width)
         self.ref.build(strategy, z, self.times, self.target_max, frenet, track_length, track)
         recovering = self.ref.recovering
         overtaking = strategy.state == 'OVERTAKE' and not recovering
@@ -279,6 +294,8 @@ class Control:
             z[6] = np.clip(z[6], -stop, stop)
             h, slew = self.times[0], .99*c['delta_rate']   # never an empty window by rounding
             self.last[1] = np.clip(self.last[1], (-stop-z[6])/h-slew, (stop-z[6])/h+slew)
+        if self.hardware and strategy.state == 'GB_TRACK' and not recovering and corridor is None:
+            solver = self.line_solver
         clear = 0. if corridor is not None else 2*c['margin']
         path = self.ref.spatial
         kappa = np.interp(0., path[:, 5], path[:, 4])

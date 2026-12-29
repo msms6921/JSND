@@ -105,7 +105,7 @@ class Reference:
                  max_projection_jump=0.5, recovery_limit=1.2, recovery_exit=0.1,
                  recovery_heading=1.05, recovery_exit_heading=0.20, recovery_speed=0.55,
                  overtake_lateral_accel=2.0, track_lateral_accel=3.5,
-                 track_accel=1., track_speed_lead=.5):
+                 track_accel=1., track_speed_lead=.5, launch_speed=0.):
         values = np.array([max_offset, max_segment, braking, max_projection_jump,
                            recovery_limit, recovery_exit, recovery_heading,
                            recovery_exit_heading, recovery_speed, overtake_lateral_accel,
@@ -125,6 +125,7 @@ class Reference:
         self.track_lateral_accel = track_lateral_accel
         self.track_accel = track_accel
         self.track_speed_lead = track_speed_lead
+        self.launch_speed = launch_speed  # m/s, reference floor when pulling away
         self.max_segment = max_segment    # m, reject disconnected local paths
         self.braking = braking            # m/s² for approaching a path end
         self.reset()
@@ -258,7 +259,7 @@ class Reference:
         if plan_speed:
             # Limit the speed reference to a reachable acceleration from this
             # tick, including the exit from a local overtaking spline.
-            start_speed = max(0., z[3]) + self.track_speed_lead
+            start_speed = max(max(0., z[3]) + self.track_speed_lead, self.launch_speed)
             reachable = start_speed**2 + 2*self.track_accel*np.maximum(0., arc-start)
             v = np.minimum(v, np.sqrt(reachable))
         if mode == 'OVERTAKE' or plan_speed:

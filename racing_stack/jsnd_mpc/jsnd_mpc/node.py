@@ -92,7 +92,8 @@ class ControllerNode(Node):
         else:
             from vesc_msgs.msg import VescStateStamped
             params = yaml.safe_load((stack/'CAR/vehicle_config.yaml').read_text())
-            self.pair = HardwareState(self.p, params['vesc/**']['ros__parameters'], self.c['odom_age'])
+            self.pair = HardwareState(self.p, params['vesc/**']['ros__parameters'], self.c['odom_age'],
+                                      self.c['steer_delay'])
             for channel, message, topic in (
                     ('scan', LaserScan, '/scan'),
                     ('core', VescStateStamped, '/vesc/sensors/core'),
@@ -330,11 +331,15 @@ class ControllerNode(Node):
                     self.control.speed_target = min(self.control.speed_target, self.mux.drive.speed)
             if self.line is None or self.recovery_map is None:
                 raise ValueError('waiting for scaled racing line and map')
+            # Plan from where the car is when a new command can act.
+            self.lead = z[None] if self.sim else self.pair.ahead(t, z)
+            z = self.lead[-1]
             self.snapshot = t, z, self.strategy, self.recovery_map, self.line
             history = self.confirmed_plans(t, previous)
             self.retry_reason = None
             self.job.submit(self.pool, self.control.run, z, self.strategy, frenet, self.length,
-                            self.recovery_map, self.line, history)
+                            self.recovery_map, self.line, history,
+                            None, None if self.sim else self.lead)
             self.job.future.add_done_callback(lambda _: self.ready.trigger() if self.context.ok() else None)
         except Exception as exc:
             self.stop(str(exc))
@@ -353,7 +358,11 @@ class ControllerNode(Node):
         self.plans.clear()
         self.control.last = previous.copy()
         self.control.steer_target = None
-        self.control.speed_target = min(z[3], self.mux.drive.speed)
+        # Continue from the confirmed command. Falling back to the measured speed
+        # would cut the motor command at every change of plan while pulling away.
+        # The new path cap still applies, and a braking input drops it at once.
+        self.control.speed_target = (min(z[3], self.mux.drive.speed) if self.sim
+                                     else self.mux.drive.speed)
         self.snapshot = t, z, self.strategy, grid, line
         self.job.retry(self.pool, self.control.run, z, self.strategy, frenet, self.length,
                        grid, line, (), self.job.start+self.job.timeout)
@@ -400,8 +409,10 @@ class ControllerNode(Node):
                 updated = np.column_stack([np.interp(arc, spatial[:, 5], spatial[:, j]) for j in (0, 1, 3)])
                 shift = np.linalg.norm(updated[:, :2] - result['reference'][:, :2], axis=1)
                 if shift.max() > self.c['recovery_exit']:
-                    raise Superseded('recovery path changed during solve' if result['recovering']
-                                     else 'strategy path changed during solve')
+                    # The avoidance path often moves while the car pulls away.
+                    # Solve again on the new one. Bridging would cut the speed.
+                    return self.retry_strategy('recovery path changed during solve' if result['recovering']
+                                               else 'strategy path changed during solve', result)
                 if np.any(updated[:, 2]+1.e-5 < result['reference'][:, 3]):
                     return self.retry_strategy('new lower speed cap', result)
                 if result['recovering']:
@@ -427,7 +438,8 @@ class ControllerNode(Node):
             else:
                 self.plans.clear()
                 self.pending_plan = None
-            self.residuals.add(t, z, result, stamp(cmd), strategy.state)
+            delay_ns = 0 if self.sim else round(self.c['steer_delay']*1e9)
+            self.residuals.add(t+delay_ns, z, result, stamp(cmd), strategy.state)
             data = diagnostics(self.p, z, result)
             data.update(status='feasible', reason='', stamp_ns=stamp(cmd), state_ns=t,
                         recovering=self.recovering, offset_m=result['offset_m'],
@@ -453,7 +465,7 @@ class ControllerNode(Node):
                 ts = rclpy.time.Time(nanoseconds=t).to_msg()
                 self.plan.publish(path(ts, result['reference']))
                 self.pred.publish(path(ts, result['states']))
-                self.body.publish(footprint(ts, z, self.p))
+                self.body.publish(footprint(ts, self.lead[0], self.p))
                 self.show_prediction(ts, result['states'])
         except (TimeoutError, Superseded) as exc:
             self.recover(str(exc))
@@ -482,6 +494,8 @@ class ControllerNode(Node):
                 raise ValueError('missing state, racing line or map')
             t, z = self.pair.latest
             frenet = self.check(t, self.strategy)
+            if not self.sim:
+                z = self.pair.ahead(t, z)[-1]   # plans are stored in the same frame
             out = self.fallback.step(begin, t, z, self.strategy, frenet, self.length, self.line,
                                      self.recovery_map, self.check_obstacles)
         except Exception as exc:

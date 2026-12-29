@@ -1,15 +1,18 @@
 """Real car MPCC inputs. The servo echo is a command estimate, not a potentiometer."""
+from collections import deque
 from math import atan2, cos, hypot, isfinite, sin
 
 import numpy as np
 
+from .model import step
 from .reference import wrap
 from .safety import fresh, stamp
 
 
 class HardwareState:
-    def __init__(self, vehicle, params, age):
+    def __init__(self, vehicle, params, age, delay=0.):
         self.p = vehicle
+        self.delay = delay
         self.age = age
         self.gain = params['steering_angle_to_servo_gain']
         self.offset = params['steering_angle_to_servo_offset']
@@ -21,6 +24,7 @@ class HardwareState:
         self.latest = None
         self.times = {}
         self.delta = None
+        self.echoes = deque(maxlen=64)  # (receipt ns, commanded angle)
 
     def check(self, now):
         for key in ('scan', 'core', 'imu', 'wheel', 'pf', 'servo'):
@@ -41,6 +45,7 @@ class HardwareState:
             self.delta = (msg.data-self.offset)/self.gain
             if not 0 <= msg.data <= 1 or abs(self.delta) > self.p.steer_max:
                 raise ValueError('invalid servo command echo')
+            self.echoes.append((now, self.delta))
         elif channel == 'core':
             if msg.state.fault_code or not isfinite(msg.state.speed):
                 raise ValueError('VESC fault or invalid speed')
@@ -88,3 +93,23 @@ class HardwareState:
                     raise ValueError('EKF jump or gap')
             self.latest = t, z
             return self.latest
+
+    def ahead(self, t, z):
+        """States from the measurement z at t [ns] until a new command can act.
+
+        Until then the wheels follow the commands already sent, so integrate
+        those. The last row is the state to plan from. Its angle is the latest
+        command, which is what the next command continues from.
+        """
+        n = int(np.ceil(self.delay/.02))
+        states = np.repeat(z[None], n+1, axis=0)
+        for i in range(n):
+            x = states[i].copy()
+            due = t+((i+.5)/n-1)*self.delay*1e9
+            # Before the first echo, assume the oldest known command.
+            x[6] = next((d for ns, d in reversed(self.echoes) if ns <= due),
+                        self.echoes[0][1] if self.echoes else z[6])
+            states[i+1] = step(x, np.zeros(2), self.delay/n, self.p)
+            states[i+1, 3] = max(0., states[i+1, 3])
+        states[-1, 6] = z[6]
+        return states

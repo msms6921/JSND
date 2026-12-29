@@ -312,10 +312,11 @@ def test_hardware_uses_continuous_servo_and_bounded_speed():
     for _ in range(16):
         result = ctrl.run(z, straight())
         speeds.append(result['speed'])
-    assert 0 < speeds[0] <= .04
+    # Skip the speeds at which the motor stalls, then ramp to the launch speed.
+    assert speeds[0] == pytest.approx(ctrl.cfg['track_speed_lead']+ctrl.cfg['accel_max']*ctrl.times[0], abs=.03)
     assert np.all(np.diff(speeds) <= ctrl.cfg['accel_max']*ctrl.times[0]+1e-8)
-    assert .22 < speeds[-1] == pytest.approx(ctrl.cfg['track_speed_lead'])
-    assert max(speeds) <= ctrl.cfg['track_speed_lead']
+    assert speeds[-1] == pytest.approx(ctrl.cfg['car_launch_speed'])
+    assert max(speeds) <= ctrl.cfg['car_launch_speed']+1e-8
     slow = straight()
     for wp in slow.local_wpnts:
         wp.vx_mps = .1

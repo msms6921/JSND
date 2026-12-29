@@ -81,7 +81,7 @@ class Residuals:
 
     def clear(self):
         self.samples = deque(maxlen=16)
-        self.pending = deque(maxlen=8)
+        self.pending = deque(maxlen=16)  # covers the CAR steering delay
 
     def add(self, stamp, z, result, command_stamp, mode):
         self.pending.append((stamp, z, result['states'][1], result['u'], command_stamp, mode))

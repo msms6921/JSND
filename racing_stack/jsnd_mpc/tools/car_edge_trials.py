@@ -21,9 +21,11 @@ from PIL import Image
 from rclpy.time import Time
 import yaml
 
+import jsnd_mpc.control as control_module
 import jsnd_mpc.node as node_module
 import jsnd_mpc.safety as safety
 from jsnd_mpc.control import Control
+from jsnd_mpc.hardware import HardwareState
 from jsnd_mpc.fallback import Fallback, load_limits
 from jsnd_mpc.model import step
 from jsnd_mpc.recovery_map import RecoveryMap
@@ -79,17 +81,31 @@ def clear_start(job, points, grid, p):
     return True
 
 
+def tuned(p, over):
+    """Control with controller.yaml entries replaced, without touching the file."""
+    if not over:
+        return Control(p, hardware=True)
+    original = control_module.settings
+    control_module.settings = lambda *args: dict(original(*args), **over)
+    try:
+        return Control(p, hardware=True)
+    finally:
+        control_module.settings = original
+
+
 def trial(job):
-    a = Obj(**job)
+    a = Obj(**dict(dict(over={}, lag=0., age=0., gain=1., flip=None, every=1, trace=False), **job))
     points, grid = load(a.map)
     rng = np.random.default_rng(a.seed)
     clock = Obj(t=100.)
     clock.ns = lambda: round(clock.t*1e9)
-    node_module.monotonic = safety.monotonic = lambda: clock.t
+    # A retry passes its deadline to the solver, so that needs the same clock.
+    node_module.monotonic = safety.monotonic = control_module.monotonic = lambda: clock.t
     n = object.__new__(node_module.ControllerNode)
     n.sim, n.p = False, load_vehicle('jsnd_car')
-    n.control = Control(n.p, hardware=True)
+    n.control = tuned(n.p, a.over)
     c = n.c = n.control.cfg
+    delay_s = a.over.get('steer_delay', c['steer_delay'])
     n.control.edge_return = a.new
     n.control.target_max = a.speed
     if a.edge_speed:
@@ -104,7 +120,8 @@ def trial(job):
     for name in ('get_logger', 'info', 'pred', 'plan', 'markers', 'body', 'residuals', 'ready', '_context'):
         setattr(n, name, Mock())
     n.markers.get_subscription_count.return_value = 0
-    n.pair = Obj(latest=None, clear=Mock(), check=lambda now: None)
+    pair = HardwareState(n.p, dict(steering_angle_to_servo_gain=1., steering_angle_to_servo_offset=.5), 1., delay_s)
+    n.pair = Obj(latest=None, clear=Mock(), check=lambda now: None, ahead=pair.ahead)
     n.summary, n.obstacles, n.sent, n.plans = DriveSummary(), {}, deque(maxlen=12), deque(maxlen=3)
     n.mux = n.frenet = n.last_reason = n.strategy = n.pending_plan = n.retry_reason = None
     n.recovering = n.need_reset = n.new_pose = False
@@ -121,17 +138,22 @@ def trial(job):
     line = deque([(0., z[6])]*200, maxlen=200)
     cmd, progress, last, worst, armed, contact = (a.v0, z[6]), 0., None, 0., True, False
     noise, modes, reasons, laps, speeds, off, turn = np.zeros(3), Counter(), Counter(), [], [], [], 0.
-    returned = None
+    returned, past, straight, commands = None, [], [0., 0.], []
     dt, tick = .005, 0.
     strategy_at = 0
     for ms in range(0, int(a.seconds*1000)):
         clock.t = 100.+ms*.001
         if ms % 5 == 0:
             line.append((ms, cmd[1]))
-            steer = line[-1-int(a.delay/dt)][1]
+            steer = a.gain*line[-1-int(a.delay/dt)][1]
+            if a.lag:
+                steer = z[6]+(steer-z[6])*dt/a.lag
             u = np.array([np.clip((cmd[0]-z[3])/.25, -5., 2.),
                           np.clip((steer-z[6])/dt, -n.p.rate_max, n.p.rate_max)])
             turn += abs(u[1])*dt
+            if last is not None and abs(points[last].kappa_radpm) < .12:
+                straight[0] += abs(u[1])*dt
+                straight[1] += dt
             z = step(z, u, dt, n.p)
             z[3] = max(0., z[3])
             try:
@@ -155,7 +177,9 @@ def trial(job):
         if ms % 10 == 0:
             # Correlated localization error, and the servo command as wheel angle.
             noise = .9*noise+np.sqrt(1-.81)*rng.normal(0., [a.noise, a.noise, a.noise])
-            seen = z.copy()
+            pair.echoes.append((clock.ns(), float(np.clip(cmd[1], -n.p.steer_max, n.p.steer_max))))
+            past.append(z.copy())
+            seen = past[max(0, len(past)-1-round(a.age/.01))].copy()
             seen[:3] += noise
             seen[6] = np.clip(cmd[1], -n.p.steer_max, n.p.steer_max)
             n.pair.latest = clock.ns(), seen
@@ -163,7 +187,20 @@ def trial(job):
             strategy_at += 50
             i = int(np.linalg.norm(xy[:closed]-z[:2], axis=1).argmin())
             pts = [points[(i+k) % closed] for k in range(60)]
-            n.strategy = Obj(state='GB_TRACK', local_wpnts=pts, trailing_targets=[],
+            state = 'GB_TRACK'
+            if a.flip and ms > 0:
+                # The planner changes its mind while a solve is running.
+                strategy_at = ms-ms % 50+52
+                odd = ms//50//a.every % 2
+                if a.flip == 'state':
+                    state = 'OVERTAKE' if odd else 'GB_TRACK'
+                elif a.flip == 'path':
+                    state, side = 'OVERTAKE', .06 if odd else -.06
+                    pts = [Obj(**dict(vars(w), x_m=w.x_m-side*np.sin(w.psi_rad),
+                                      y_m=w.y_m+side*np.cos(w.psi_rad))) for w in pts]
+                elif odd:
+                    pts = [Obj(**dict(vars(w), vx_mps=.8)) for w in pts]
+            n.strategy = Obj(state=state, local_wpnts=pts, trailing_targets=[],
                              header=Obj(stamp=Time(nanoseconds=clock.ns()).to_msg(), frame_id='map'))
         n.pool.fault = a.fault if a.fault and ms/1000 % 2. > 2.-a.burst else None
         count = len(sent)
@@ -180,13 +217,15 @@ def trial(job):
             modes['bridge' if n.fallback.failed_at else 'drive'] += 1
             n.mux = copy.deepcopy(m)
             cmd = m.drive.speed, m.drive.steering_angle
+            commands.append((ms, m.drive.speed, float(z[3])))
         if not armed:
             break
     report = n.summary.take()
     return dict(job, contact=contact, stopped=not armed, reason=next(iter(reasons), None), t=ms/1000,
                 laps=len(laps), lap=float(np.mean(np.diff(laps))) if len(laps) > 1 else None,
                 off_rms=float(np.sqrt(np.mean(np.square(off or [0.])))), off_max=max(off, default=0.), speed=float(np.mean(speeds or [0.])),
-                turn=turn/(ms/1000+1e-9), edge=report['edge_commands'], bridge=modes['bridge'], returned=returned)
+                turn=turn/(ms/1000+1e-9), straight=straight[0]/(straight[1]+1e-9), edge=report['edge_commands'], bridge=modes['bridge'], returned=returned,
+                replans=sum(report['replanned_for'].values()), trace=commands if a.trace else None)
 
 
 def main():

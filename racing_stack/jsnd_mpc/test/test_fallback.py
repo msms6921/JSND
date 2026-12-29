@@ -24,8 +24,9 @@ def case():
     strategy = SimpleNamespace(state='GB_TRACK', local_wpnts=pts)
     ctrl.run(z, strategy, recovery_map=grid)
     ctrl.last.fill(0.)
-    ctrl.solver = SimpleNamespace(solve=Mock(side_effect=RuntimeError(QP)),
-                                  assess=Mock(wraps=ctrl.solver.assess))
+    # The racing line and the track edge use different weights.
+    ctrl.solver = ctrl.line_solver = SimpleNamespace(solve=Mock(side_effect=RuntimeError(QP)),
+                                                     assess=Mock(wraps=ctrl.line_solver.assess))
     return ctrl, grid, z, strategy
 
 

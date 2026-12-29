@@ -28,6 +28,9 @@ static_min_lookahead_m: 1.50  # retain near-field checks during braking
 speed_max: null      # no extra MPCC cap. A positive m/s limit applies to CAR and SIM.
 car_speed_max: 1.2   # m/s, CAR target speed only. Measured overshoot can still brake.
 track_lateral_accel: 3.5  # m/s², closed racing line curvature budget
+car_launch_speed: 0.9     # m/s, CAR command while pulling away. At 0.5 the motor stalls and restarts.
+car_speed_lead: 0.35      # m/s, CAR command above measured speed while accelerating
+steer_delay: 0.12         # s, CAR state stamp until a new steering command turns the car
 track_accel: 1.0           # m/s², forward reference acceleration over distance
 track_speed_lead: 0.50     # reference speed lead and CAR launch allowance [m/s]
 overtake_lateral_accel: 2.0  # m/s², curvature speed envelope for planner splines
@@ -51,4 +54,8 @@ accel: 0.035
 steer_rate: 0.045
 accel_change: 0.04
 rate_change: 0.045
+# CAR on the racing line only. Avoidance, recovery and edge return keep the
+# weights above. Higher is smoother but cuts further off the line.
+car_steer_rate: 2.0
+car_rate_change: 0.4
 terminal: 4.0

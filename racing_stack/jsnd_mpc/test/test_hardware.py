@@ -4,6 +4,7 @@ from types import SimpleNamespace as Msg
 import numpy as np
 import pytest
 
+from jsnd_mpc.control import Control
 from jsnd_mpc.hardware import HardwareState
 from jsnd_mpc.vehicle import load_vehicle
 
@@ -70,3 +71,33 @@ def test_car_invalid_input():
         if key != 'odom':
             with pytest.raises(ValueError):
                 state().add(key, msg, NOW)
+
+
+def test_state_ahead_follows_the_commands_already_sent():
+    data = state()
+    data.delay = .12
+    z = np.array([0., 0., 0., 1., 0., 0., .2])
+    assert data.ahead(NOW, z)[-1][6] == .2     # no echo yet: hold the angle
+    data.echoes.extend([(NOW-200_000_000, 0.), (NOW, .2)])
+    out = data.ahead(NOW, z)
+    # The .2 rad command cannot have turned the car yet.
+    assert out[0] == pytest.approx(z)
+    assert out[-1][:3] == pytest.approx([.12, 0., 0.], abs=.002)
+    assert out[-1][6] == .2                    # the next command continues here
+    data.delay = 1e-4
+    assert data.ahead(NOW, z)[-1][:3] == pytest.approx(z[:3], abs=1e-3)
+
+
+def test_car_speed_command_at_launch_and_while_coasting():
+    ctrl = Control(CAR, hardware=True)
+    c, z = ctrl.cfg, np.zeros(7)
+
+    def speed(v, u, last, cap=5.):
+        z[3] = v
+        return ctrl.issue(z, np.array([u, 0.]), cap, False, False, last, None)[0]
+    assert speed(0., 2., None) > c['track_speed_lead']
+    assert speed(0., 2., None, cap=.2) == .2                      # never above a path cap
+    assert speed(.2, 2., .9) == pytest.approx(c['car_launch_speed'])
+    assert speed(.8, 2., 2.) <= .8+c['car_speed_lead']+.05+1e-9
+    assert 1. < speed(1., -.1, 1.2) < 1.2                         # mild: no jump
+    assert speed(1., -2., 1.2) < 1.                               # braking: at once

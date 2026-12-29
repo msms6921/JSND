@@ -179,6 +179,7 @@ def moving_node():
     node.recovery_map = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
     node.ready, node.body, node._context = Mock(), Mock(), Mock()
     node.pair.check = Mock()
+    node.pair.ahead = lambda t, z: z[None]   # no steering delay
     node.need_reset = False
     node.now = 5_000_000_000
     node.get_clock = lambda: Obj(now=lambda: Time(nanoseconds=node.now))
@@ -219,18 +220,18 @@ def moving_node():
 
 def test_mux_confirmed_history_bridges_one_failure_only(moving_node):
     node = moving_node
-    node.control.solver = Obj(assess=Mock(wraps=node.control.solver.assess),
+    node.control.line_solver = Obj(assess=Mock(wraps=node.control.line_solver.assess),
                               solve=Mock(side_effect=RuntimeError('acados SQP_RTI status 4 pass 2')))
     node.next_cycle()
     node.poll()
     info = json.loads(node.info.publish.call_args.args[0].data)
     assert info['status'] == 'fallback', info
-    assert node.control.solver.assess.call_count == 3
+    assert node.control.line_solver.assess.call_count == 3
     assert 0 < info['speed'] <= 1.
     assert node.summary.take()['fallback_commands'] == 1
     node.next_cycle()
     node.poll()
-    assert node.control.solver.assess.call_count == 3
+    assert node.control.line_solver.assess.call_count == 3
     assert node.drive.publish.call_args.args[0].drive.speed == 0.
     assert not node.plans and node.pending_plan is None
 
@@ -238,7 +239,7 @@ def test_mux_confirmed_history_bridges_one_failure_only(moving_node):
 @pytest.mark.parametrize('change', ['mux', 'obstacle', 'late', 'stale_plan'])
 def test_fallback_revalidated_at_publication(moving_node, change):
     node = moving_node
-    node.control.solver = Obj(assess=node.control.solver.assess,
+    node.control.line_solver = Obj(assess=node.control.line_solver.assess,
                               solve=Mock(side_effect=RuntimeError('acados SQP_RTI status 4 pass 2')))
     node.next_cycle()
     assert node.job.future.result()['fallback_age_ns'] is not None
@@ -285,6 +286,7 @@ def test_car_ramp_uses_last_confirmed_speed():
     node.sim = False
     node.need_reset = False
     node.pair.latest = (5_000_000_000, np.zeros(7))
+    node.pair.ahead = lambda t, z: z[None]
     node.check = Mock(return_value=None)
     node.recovery_map = object()
     node.pool = Mock()
@@ -399,3 +401,51 @@ def test_preview_is_optional_and_independent_of_commands():
     node.markers.publish.side_effect = RuntimeError('display unavailable')
     node.show_prediction(Time(seconds=2).to_msg())
     node.drive.publish.assert_not_called()
+
+
+@pytest.mark.parametrize('limit', [1., .15])
+def test_retry_while_pulling_away_keeps_the_speed_command(moving_node, limit):
+    node = moving_node
+    for _ in range(6):                     # wheels still slow, command ramps up
+        node.next_cycle(.1)
+        node.poll()
+    before = node.drive.publish.call_args.args[0].drive.speed
+    assert before > .5
+    node.next_cycle(.1)
+    node.now += 1_000_000
+    node.strategy = node.new_strategy(limit, 'OVERTAKE')
+    node.poll()
+    node.poll()
+    assert node.job.retried and node.last_reason is None
+    speed = node.drive.publish.call_args.args[0].drive.speed
+    if limit == 1.:
+        assert speed >= before-1e-6        # a changed plan alone is no reason to slow down
+    else:
+        assert 0. < speed <= limit+1e-6    # a new low cap still applies at once
+
+
+def test_moved_path_is_solved_again_instead_of_slowing_down(moving_node):
+    node = moving_node
+    for _ in range(6):
+        node.next_cycle(.1)
+        node.poll()
+    before = node.drive.publish.call_args.args[0].drive.speed
+    node.next_cycle(.1)
+    node.now += 1_000_000
+    node.strategy = node.new_strategy()
+    for w in node.strategy.local_wpnts:
+        w.y_m = .15
+    node.poll()
+    node.poll()
+    assert node.job.retried and node.last_reason is None
+    assert node.drive.publish.call_args.args[0].drive.speed >= before-1e-6
+    assert node.summary.take()['replanned_for'] == {'strategy path changed during solve': 1}
+    # A second move within the same cycle still falls back to slowing down.
+    node.next_cycle(.1)
+    for y in (0., .15):
+        node.now += 1_000_000
+        node.strategy = node.new_strategy()
+        for w in node.strategy.local_wpnts:
+            w.y_m = y+.15*(y == 0.)*2
+        node.poll()
+    assert node.drive.publish.call_args.args[0].drive.speed <= .1
