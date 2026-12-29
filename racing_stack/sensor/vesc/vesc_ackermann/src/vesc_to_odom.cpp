@@ -162,8 +162,12 @@ rcl_interfaces::msg::SetParametersResult VescToOdom::onSetParameters(
 
 void VescToOdom::vescStateCallback(const VescStateStamped::SharedPtr state)
 {
-  // check that we have a last servo command if we are depending on it for angular velocity
-  if (use_servo_cmd_ && !last_servo_cmd_) {
+  // With a live gyro, wheel odometry and localization can start while the
+  // mux is disarmed. Never dereference a missing servo fallback.
+  const bool gyro_fresh = have_gyro_ &&
+    (now() - last_imu_time_).seconds() < imu_timeout_;
+  if (use_servo_cmd_ && !last_servo_cmd_ && !gyro_fresh) {
+    last_state_.reset();
     return;
   }
 
@@ -173,20 +177,15 @@ void VescToOdom::vescStateCallback(const VescStateStamped::SharedPtr state)
     current_speed = 0.0;
   }
   double current_steering_angle(0.0), current_angular_velocity(0.0);
-  if (use_servo_cmd_) {
+  if (use_servo_cmd_ && !gyro_fresh) {
     current_steering_angle =
       (last_servo_cmd_->data - steering_to_servo_offset_) / steering_to_servo_gain_;
     current_angular_velocity = current_speed * tan(current_steering_angle) / wheelbase_;
   }
 
-  // Measured beats modelled. The steering angle is still computed above
-  // because the odometry message reports it.
-  //
   // A gyro that has gone quiet falls back to the model rather than freezing:
   // holding the last yaw rate and integrating it at the 50 Hz state rate would
   // send odom away faster than the bias this subscription exists to remove.
-  const bool gyro_fresh = have_gyro_ &&
-    (now() - last_imu_time_).seconds() < imu_timeout_;
   if (gyro_fresh) {
     current_angular_velocity = gyro_yaw_rate_;
   } else if (have_gyro_) {

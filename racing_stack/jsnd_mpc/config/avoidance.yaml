@@ -1,7 +1,11 @@
-# SIM MPCC overlay for race.launch.xml. PP keeps the original stack_master files.
+# MPCC overlay for race.launch.xml. PP keeps the original stack_master files.
 static_avoidance_planner:
   ros__parameters:
     evasion_distance: 0.42  # m, desired offset beyond the near edge of the box
+    # m, path centreline to track edge. At the stock 0.24 the MPCC body check
+    # (0.05 m margin plus map cells) rejects the path, so the car stops instead of
+    # avoiding. Replayed on 12_29_2: 0.28 still fails at times, 0.32 never did.
+    boundary_margin: 0.32
 state_machine:
   ros__parameters:
     overtaking_ttl_sec: 1.8  # s, only while the overtake path stays valid

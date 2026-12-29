@@ -72,10 +72,10 @@ class ObstacleSpliner(Node):
         self.ot_wpnts = None
         self.ot_wpnts_stamp = None
 
-        # do_spline() is only worth its ~40Hz CPU cost while RECOVERY is actually
-        # the active/imminent state; gate the expensive path on it (state_machine_cb).
         self.state = None
-        self._was_recovering = False
+        self._state_time = self._pose_time = self._frenet_time = None
+        self._planning = False
+        self._skip_preview = False
 
         # static params
         self.declare_parameters(
@@ -201,11 +201,13 @@ class ObstacleSpliner(Node):
     # CALLBACKS #
     #############
     def state_frenet_cb(self, data: Odometry):
+        self._frenet_time = time.monotonic()
         self.cur_s = data.pose.pose.position.x
         self.cur_d = data.pose.pose.position.y
         self.cur_vs = data.twist.twist.linear.x
 
     def state_cb(self, data: Odometry):
+        self._pose_time = time.monotonic()
         self.cur_x = data.pose.pose.position.x
         self.cur_y = data.pose.pose.position.y
         quat = data.pose.pose.orientation
@@ -214,6 +216,7 @@ class ObstacleSpliner(Node):
         self.cur_yaw = euler[2]
 
     def state_machine_cb(self, data: String):
+        self._state_time = time.monotonic()
         self.state = data.data
 
     def ot_wpnts_cb(self, data: OTWpntArray):
@@ -340,18 +343,32 @@ class ObstacleSpliner(Node):
     #############
     # MAIN LOOP #
     #############
+    def _should_plan(self):
+        # Do not stamp a new trajectory from a stopped input stream.
+        now = time.monotonic()
+        if any(t is None or now - t > 0.1 for t in
+               (self._state_time, self._pose_time, self._frenet_time)):
+            return False
+        if not np.isfinite([self.cur_x, self.cur_y, self.cur_yaw, self.cur_s, self.cur_d]).all():
+            return False
+        # The state machine needs a fresh candidate BEFORE it can select RECOVERY.
+        # Prepare during overtaking and outside its 5 cm return-to-line band.
+        return self.state in ('RECOVERY', 'OVERTAKE') or (
+            self.state in ('GB_TRACK', 'TRAILING', 'START', 'FTGONLY', 'LOSTLINE')
+            and abs(self.cur_d) >= 0.05)
+
     def loop(self):
-        # do_spline() (tangent search + spline fit) is the expensive part of this
-        # node and only matters while RECOVERY is the active state. Skip it the
-        # rest of the time; publish an empty/DELETEALL clear exactly once on the
-        # transition out so stale wpnts/markers don't linger.
-        is_recovering = self.state == "RECOVERY"
-        if not is_recovering:
-            if self._was_recovering:
+        if not self._should_plan():
+            if self._planning:
                 self._publish_empty()
-            self._was_recovering = False
+            self._planning = self._skip_preview = False
             return
-        self._was_recovering = True
+        # Preview at 20 Hz (100 ms freshness window), active recovery at 40 Hz.
+        if self.state != 'RECOVERY' and self._skip_preview:
+            self._skip_preview = False
+            return
+        self._skip_preview = self.state != 'RECOVERY'
+        self._planning = True
 
         if self.measuring:
             start = time.perf_counter()
@@ -397,8 +414,7 @@ class ObstacleSpliner(Node):
         self.ot_blended_mrks_pub.publish(blended_mrks)
 
     def _publish_empty(self):
-        """Called once on the RECOVERY -> other transition so the last computed
-        wpnts/markers don't linger stale while do_spline() is skipped."""
+        """Clear both candidate paths once when planning stops."""
         stamp = self.get_clock().now().to_msg()
         del_mrk = Marker()
         del_mrk.header.stamp = stamp
@@ -415,6 +431,7 @@ class ObstacleSpliner(Node):
         blended.header.frame_id = "map"
         self.ot_blended_wpnts_pub.publish(blended)
         self.ot_blended_mrks_pub.publish(MarkerArray(markers=[del_mrk]))
+        self.spline_samples_pub.publish(MarkerArray(markers=[del_mrk]))
 
     #########
     # UTILS #
@@ -449,7 +466,8 @@ class ObstacleSpliner(Node):
 
         # Normalize vectors
         norm = np.sqrt(dx**2 + dy**2)  # Vector magnitude
-        unit_vectors = np.vstack((dx / norm, dy / norm)).T  # (N, 2) unit vectors
+        # An on-line preview can put the lookahead exactly on a waypoint.
+        unit_vectors = np.column_stack((dx, dy)) / np.maximum(norm[:, None], 1e-9)
 
         # Convert waypoint heading angles to unit vectors
         psi_unit_vectors = np.vstack((np.cos(psi_rads), np.sin(psi_rads))).T  # (N, 2)
@@ -460,6 +478,7 @@ class ObstacleSpliner(Node):
 
         # Compute angular difference in radians
         angles = np.arccos(cos_theta)  # Range: 0 ~ π
+        angles[norm < 1e-9] = np.inf
 
         # Find the index with the smallest angle
         tangent_idx = np.argmin(angles)
@@ -579,6 +598,11 @@ class ObstacleSpliner(Node):
         d = np.hstack([[0], d])                      # add distance from first point
         l = d[-1]                                    # length of point sequence
         nSamples = int(l / wpnt_dist)                # number of samples
+        if nSamples < 2:
+            # No distinct start and end for a merge. Withdraw this candidate.
+            wpnts.header.stamp = self.get_clock().now().to_msg()
+            wpnts.header.frame_id = "map"
+            return wpnts, mrks
         s, r = np.linspace(0, l, nSamples, retstep=True)  # sample parameter and step
 
         # Bring points and (optional) tangent information into correct format.
@@ -625,6 +649,8 @@ class ObstacleSpliner(Node):
             )
 
         danger_flag = False
+        marker_pub = self.mrks_pub if seed is None else self.ot_blended_mrks_pub
+        draw_path = marker_pub.get_subscription_count() > 0
         bounds_check_results = []  # debug: True if sample passed is_point_inside
         for i in range(samples.shape[0]):
             gb_wpnt_i = int((s_[i] / wpnt_dist) % self.gb_max_idx)
@@ -643,11 +669,13 @@ class ObstacleSpliner(Node):
             wpnts.wpnts.append(
                 self.xyv_to_wpnts(x=samples[i, 0], y=samples[i, 1], s=s_[i], d=d_[i], v=vi, psi=psi_[i] + np.pi / 2, kappa=kappa_[i], wpnts=wpnts)
             )
-            mrk_rgb = (0.0, 0.0, 1.0) if seed is not None else None  # blue for OT-blended
-            mrks.markers.append(self.xyv_to_markers(x=samples[i, 0], y=samples[i, 1], v=vi, mrks=mrks, rgb=mrk_rgb))
+            if draw_path:
+                mrk_rgb = (0.0, 0.0, 1.0) if seed is not None else None  # blue for OT-blended
+                mrks.markers.append(self.xyv_to_markers(x=samples[i, 0], y=samples[i, 1], v=vi, mrks=mrks, rgb=mrk_rgb))
 
         # Debug: visualize every spline sample colored by bounds check
-        self._publish_spline_samples_markers(samples, bounds_check_results)
+        if self.spline_samples_pub.get_subscription_count():
+            self._publish_spline_samples_markers(samples, bounds_check_results)
 
         # Fill the rest of OTWpnts
         wpnts.header.stamp = self.get_clock().now().to_msg()

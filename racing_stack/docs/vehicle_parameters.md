@@ -4,7 +4,7 @@
 
 ## 프로필 선택
 
-기준 소스는 JSND `8571d86`이다. [vehicles.yaml](../jsnd_mpc/config/vehicles.yaml)의 프로필이 [vehicle.py](../jsnd_mpc/jsnd_mpc/vehicle.py)에서 읽을 `stack_master/config` 하위 디렉터리를 정한다. `controller:=mpc`는 두 프로필 모두 `sim:=true`로만 사용한다.
+기준 소스는 JSND `8571d86`이다. [vehicles.yaml](../jsnd_mpc/config/vehicles.yaml)의 프로필이 [vehicle.py](../jsnd_mpc/jsnd_mpc/vehicle.py)에서 읽을 `stack_master/config` 하위 디렉터리를 정한다. SIM에서는 두 프로필을 모두 쓸 수 있다. [실차 MPCC](mpcc.md#실차-mpcc)는 `jsnd_car`를 사용한다.
 
 | 구분 | `sim` 기본값 | `jsnd_car` 비교 실험 |
 |---|---|---|

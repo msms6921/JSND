@@ -6,7 +6,7 @@ Triggered by RViz "2D Goal Pose" (/goal_pose), it:
   0. queries the active trajectory id from Cartographer (no longer hardcoded 0)
   1. finishes that trajectory
   2. writes the .pbstream (auto-versioned so existing maps are never overwritten)
-  3. renders an occupancy grid to PNG + YAML via nav2_map_server/map_saver_cli
+  3. renders the saved pbstream to an occupancy grid (PNG + YAML)
   4. rebuilds the workspace so the new map is immediately available
 
 All Cartographer service calls use rclpy async clients + add_done_callback so the
@@ -15,6 +15,7 @@ chain runs entirely inside the single rclpy.spin() loop (no re-entrant spinning)
 
 import rclpy
 from rclpy.node import Node
+from cartographer_ros_msgs.msg import StatusCode
 from cartographer_ros_msgs.srv import (
     FinishTrajectory, WriteState, GetTrajectoryStates)
 from geometry_msgs.msg import PoseStamped
@@ -166,11 +167,11 @@ class FinishMapNode(Node):
         """Callback when finish trajectory is done"""
         try:
             result = future.result()
-            if result is not None:
+            if result.status.code == StatusCode.OK:
                 self.get_logger().info('Trajectory finished successfully')
                 self.save_pbstream()
             else:
-                self.get_logger().error('Failed to finish trajectory')
+                self.get_logger().error(f'Failed to finish trajectory: {result.status.message}')
         except KeyboardInterrupt:
             raise  # Re-raise KeyboardInterrupt to shutdown properly
         except Exception as e:
@@ -204,11 +205,11 @@ class FinishMapNode(Node):
         """Callback when write state is done"""
         try:
             result = future.result()
-            if result is not None:
+            if result.status.code == StatusCode.OK:
                 self.get_logger().info('Pbstream saved successfully')
                 self.save_occupancy_grid()
             else:
-                self.get_logger().error('Failed to save pbstream')
+                self.get_logger().error(f'Failed to save pbstream: {result.status.message}')
         except KeyboardInterrupt:
             raise  # Re-raise KeyboardInterrupt to shutdown properly
         except Exception as e:
@@ -246,25 +247,20 @@ class FinishMapNode(Node):
 
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
-            if result.returncode == 0 and os.path.exists(pgm_path):
-                # Convert the rendered PGM -> PNG and discard the PGM.
-                self._pgm_to_png(pgm_path, png_path)
-                os.remove(pgm_path)
-                # The tool writes an absolute path into the yaml's `image:` field;
-                # rewrite it to the relative PNG basename so the map stays portable
-                # after colcon copies it into install/.
-                self._fix_yaml_image_path(f'{map_path}.yaml',
-                                          f'{self.map_basename}.png')
-                self.get_logger().info(f'Map image saved to {png_path}')
-                self.get_logger().info(f'Map YAML saved to {map_path}.yaml')
-            else:
-                self.get_logger().error(
-                    f'Failed to render map from pbstream: '
-                    f'{result.stderr or result.stdout}')
+            if result.returncode:
+                raise RuntimeError(result.stderr or result.stdout or f'exit {result.returncode}')
+            self._pgm_to_png(pgm_path, png_path)
+            # Keep the map portable when colcon copies it into install/.
+            self._fix_yaml_image_path(f'{map_path}.yaml', f'{self.map_basename}.png')
+            os.remove(pgm_path)
+            self.get_logger().info(f'Map image saved to {png_path}')
+            self.get_logger().info(f'Map YAML saved to {map_path}.yaml')
         except subprocess.TimeoutExpired:
             self.get_logger().error('pbstream_to_ros_map timed out')
+            return
         except Exception as e:
             self.get_logger().error(f'Error rendering map image: {str(e)}')
+            return
 
         self.get_logger().info("\n" + "="*60)
         self.get_logger().info(f"Map saving complete!")
@@ -340,17 +336,16 @@ class FinishMapNode(Node):
 
     def _fix_yaml_image_path(self, yaml_path, image_basename):
         """Replace the yaml `image:` value with a relative basename."""
-        try:
-            with open(yaml_path, 'r') as f:
-                lines = f.readlines()
-            with open(yaml_path, 'w') as f:
-                for line in lines:
-                    if line.startswith('image:'):
-                        f.write(f'image: {image_basename}\n')
-                    else:
-                        f.write(line)
-        except Exception as e:
-            self.get_logger().warn(f'Could not rewrite yaml image path: {e}')
+        with open(yaml_path, 'r') as f:
+            lines = f.readlines()
+        for i, line in enumerate(lines):
+            if line.startswith('image:'):
+                lines[i] = f'image: {image_basename}\n'
+                break
+        else:
+            raise ValueError(f'Missing image field in {yaml_path}')
+        with open(yaml_path, 'w') as f:
+            f.writelines(lines)
 
     def rebuild_workspace(self):
         """Reinstall only stack_master so the new map is immediately available.

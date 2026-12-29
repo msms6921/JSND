@@ -212,7 +212,8 @@ class Solver {
       ocp(p,dt,substep) {}
 #undef CFG
 #undef VEH
-  auto solve(const State& x0,const Matrix& data,const Input& previous,const Vector& warm,double budget_s) {
+  Reference prepare(const State& x0,const Matrix& data,const Input& previous,
+                    const Vector& warm,double budget_s) {
     if(!(budget_s>0)) throw std::runtime_error("solver timeout");
     deadline=Clock::now()+std::chrono::duration_cast<Clock::duration>(
         std::chrono::duration<double>(budget_s));
@@ -226,6 +227,41 @@ class Solver {
        (path.col(5).tail(path.rows()-1)-path.col(5).head(path.rows()-1)).minCoeff()<=0 ||
        path.col(3).minCoeff()<0 || path.rightCols(2).minCoeff()<=0)
       throw std::invalid_argument("invalid arc or track bounds");
+    return path;
+  }
+
+  // Evaluate a time-shifted plan independently of the failed QP. No QP
+  // state, old position, path projection or previously computed cost is reused.
+  auto assess(const State& x0,const Matrix& data,const Input& previous,
+              const Vector& warm,double budget_s) {
+    const Reference path=prepare(x0,data,previous,warm,budget_s);
+    Trajectory result(n);
+    Vector req=warm, arcs(n+1);
+    Matrix ref(n+1,5);
+    double margin;
+    if (!rollout(result,x0,req,previous))
+      throw std::domain_error("fallback dynamics");
+    double distance=0.;
+    for(int i=0;i<n;++i) {
+      if(result.controls[2*i]>0.) throw std::domain_error("fallback acceleration");
+      // Measure progress from this rollout, never from the old virtual speed.
+      const double ds=(result.states.row(i+1).head<2>()-result.states.row(i).head<2>()).norm();
+      distance+=ds;
+      req[3*i+2]=ds/dt[i];
+    }
+    const double end=path(path.rows()-1,5);
+    if(distance>=end) throw std::domain_error("fallback beyond path");
+    evaluate(result,previous,path,end,req,arcs,ref,margin);
+    check_time();
+    if(!(margin>=0.) || !std::isfinite(result.cost) ||
+       (result.states.col(3).array()>ref.col(3).array()+1e-7).any())
+      throw std::domain_error("fallback track or speed limit");
+    return std::make_tuple(result.controls,result.states,result.cost,result.peak,arcs,ref,margin,0);
+  }
+
+  auto solve(const State& x0,const Matrix& data,const Input& previous,const Vector& warm,double budget_s) {
+    const Reference path=prepare(x0,data,previous,warm,budget_s);
+    const double end=path(path.rows()-1,5);
     Trajectory seed(n), result(n);
     Vector guess=warm;
     if(!rollout(seed,x0,guess,previous)) {
@@ -293,5 +329,6 @@ class Solver {
 PYBIND11_MODULE(_jsnd_mpcc, m) {
   py::class_<jsnd::Solver>(m,"Solver")
     .def(py::init<const py::object&,const py::dict&,const jsnd::Vector&>())
+    .def("assess",&jsnd::Solver::assess,py::call_guard<py::gil_scoped_release>())
     .def("solve",&jsnd::Solver::solve,py::call_guard<py::gil_scoped_release>());
 }

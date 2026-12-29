@@ -21,6 +21,7 @@ from jsnd_mpc.visualization import prediction_markers
 
 def fake_node():
     node = object.__new__(ControllerNode)
+    node.sim = True
     node.p = load_vehicle()
     node.c = {'odom_age': .1, 'strategy_age': .2, 'speed_max': 2., 'recovery_exit': .1}
     node.get_clock = lambda: Obj(now=lambda: Time(seconds=5))
@@ -41,7 +42,12 @@ def fake_node():
     node.residuals = Mock()
     node.job = Deadline(.016)
     node.sent = deque()
+    node.plans = deque(maxlen=3)
+    node.pending_plan = None
+    node.retry_reason = None
     node.strategy = None
+    node.fallback = Mock(command=None)
+    node.resume, node.served = None, False
     return node
 
 
@@ -79,7 +85,8 @@ def test_reentry_vetoes_stale_snapshot_before_publish(guard):
     node.recovery_map = object()
     node.snapshot = (5_000_000_000, np.zeros(7), node.strategy, node.recovery_map, node.line)
     node.obstacles = {}
-    node.control = Obj(times=np.array([.02]), body_length=.58, body_width=.2032)
+    node.control = Obj(times=np.array([.02]), body_length=.58, body_width=.2032,
+                       target_max=node.c['speed_max'])
     if guard == 'map':
         node.recovery_map = object()
         reason = 'recovery map changed'
@@ -157,6 +164,138 @@ def test_applied_command_requires_mux_echo():
     assert node.previous_input() is None
 
 
+@pytest.fixture
+def moving_node():
+    """CAR controller and native solver, synthetic odometry, no DDS or actuators."""
+    from jsnd_mpc.control import Control
+    from jsnd_mpc.recovery_map import RecoveryMap
+
+    node = fake_node()
+    node.sim = False
+    node.p = load_vehicle('jsnd_car')
+    node.control = Control(node.p, hardware=True)
+    node.c = node.control.cfg
+    node.line = Obj(path=lambda data, mode: data)
+    node.recovery_map = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
+    node.ready, node.body, node._context = Mock(), Mock(), Mock()
+    node.pair.check = Mock()
+    node.need_reset = False
+    node.now = 5_000_000_000
+    node.get_clock = lambda: Obj(now=lambda: Time(nanoseconds=node.now))
+
+    def submit(function, *args):
+        future = Future()
+        try:
+            future.set_result(function(*args))
+        except Exception as exc:
+            future.set_exception(exc)
+        return future
+
+    def strategy(speed=1., mode='GB_TRACK'):
+        header = Obj(stamp=Time(nanoseconds=node.now).to_msg(), frame_id='map')
+        points = [Obj(x_m=i*.1, y_m=0., s_m=i*.1, psi_rad=0., vx_mps=speed,
+                      kappa_radpm=0., d_left=1., d_right=1., ax_mps2=0.) for i in range(40)]
+        return Obj(header=header, state=mode, local_wpnts=points)
+
+    def start_cycle(vx=1.):
+        if node.sent:
+            node.mux = node.drive.publish.call_args.args[0]
+        node.now += 25_000_000
+        node.strategy = strategy()
+        node.pair.latest = node.now, np.array([0., 0., 0., vx, 0., 0., 0.])
+        node.tick()
+
+    node.pool = Obj(submit=submit)
+    node.next_cycle = start_cycle
+    node.new_strategy = strategy
+    # Approaching a 1 m/s limit from above. An accelerating input whose
+    # slew bound forces further acceleration is tested separately.
+    for vx in (1.2, 1.15, 1.1):
+        start_cycle(vx)
+        node.poll()
+        assert node.last_reason is None
+    return node
+
+
+def test_mux_confirmed_history_bridges_one_failure_only(moving_node):
+    node = moving_node
+    node.control.solver = Obj(assess=Mock(wraps=node.control.solver.assess),
+                              solve=Mock(side_effect=RuntimeError('acados SQP_RTI status 4 pass 2')))
+    node.next_cycle()
+    node.poll()
+    info = json.loads(node.info.publish.call_args.args[0].data)
+    assert info['status'] == 'fallback', info
+    assert node.control.solver.assess.call_count == 3
+    assert 0 < info['speed'] <= 1.
+    assert node.summary.take()['fallback_commands'] == 1
+    node.next_cycle()
+    node.poll()
+    assert node.control.solver.assess.call_count == 3
+    assert node.drive.publish.call_args.args[0].drive.speed == 0.
+    assert not node.plans and node.pending_plan is None
+
+
+@pytest.mark.parametrize('change', ['mux', 'obstacle', 'late', 'stale_plan'])
+def test_fallback_revalidated_at_publication(moving_node, change):
+    node = moving_node
+    node.control.solver = Obj(assess=node.control.solver.assess,
+                              solve=Mock(side_effect=RuntimeError('acados SQP_RTI status 4 pass 2')))
+    node.next_cycle()
+    assert node.job.future.result()['fallback_age_ns'] is not None
+    if change == 'mux':
+        node.mux.drive.speed = 0.
+    elif change == 'obstacle':
+        obs = Obj(x_m=.2, y_m=.0, size=.3, is_visible=True)
+        node.obstacles['static'] = Obj(header=node.strategy.header, obstacles=[obs])
+    elif change == 'late':
+        node.job.start -= .017
+    else:
+        node.now += 80_000_000
+    node.poll()
+    assert node.drive.publish.call_args.args[0].drive.speed == 0.
+    assert not node.plans
+
+
+@pytest.mark.parametrize('change', ['state', 'cap', 'second_change', 'expired'])
+def test_retry_uses_new_strategy_and_original_deadline(moving_node, change):
+    node = moving_node
+    node.next_cycle()
+    start = node.job.start
+    count = node.drive.publish.call_count
+    node.now += 1_000_000
+    node.strategy = node.new_strategy(.8, 'OVERTAKE' if change == 'state' else 'GB_TRACK')
+    node.poll()
+    assert node.drive.publish.call_count == count
+    assert node.job.start == start and node.job.retried
+    if change == 'second_change':
+        node.strategy = node.new_strategy(.6)
+    if change == 'expired':
+        node.job.start -= .017
+    node.poll()
+    speed = node.drive.publish.call_args.args[0].drive.speed
+    if change in ('expired', 'second_change'):
+        assert speed == 0.
+    else:
+        assert 0. < speed <= .800001, node.last_reason
+        assert node.summary.take()['replanned_for'].total() == 1
+
+
+def test_car_ramp_uses_last_confirmed_speed():
+    node = fake_node()
+    node.sim = False
+    node.need_reset = False
+    node.pair.latest = (5_000_000_000, np.zeros(7))
+    node.check = Mock(return_value=None)
+    node.recovery_map = object()
+    node.pool = Mock()
+    node.control = Obj(last=np.zeros(2), speed_target=.30, run=Mock())
+    node.mux = node.command(.26, 0.)
+    node.sent.append((5_000_000_000, .26, 0., np.array([2., 0.])))
+    node.tick()
+    node.pool.submit.assert_called_once()
+    assert node.control.speed_target == pytest.approx(.26)
+
+
 def test_car_marker():
     marker = footprint(Time(seconds=5).to_msg(), np.zeros(7), load_vehicle('jsnd_car'))
     assert (marker.scale.x,marker.scale.y) == (.53,.29)
@@ -218,10 +357,10 @@ def test_mpcc_generated_messages_and_nonblocking_worker():
     result = json.loads(node.info.publish.call_args.args[0].data)
     assert result['status'] == 'feasible', result
     assert result['controller'] == 'MPCC' and result['theta_m'] > 0.
-    assert len(node.pred.publish.call_args.args[0].poses) == 26
+    assert len(node.pred.publish.call_args.args[0].poses) == 21
     preview = node.markers.publish.call_args.args[0]
     trajectory, *rings, label = deserialize_message(serialize_message(preview), MarkerArray).markers
-    assert len(rings) == 25 and label.text.startswith('+1.97s')
+    assert len(rings) == 20 and label.text.startswith('+1.48s')
     assert [(p.x, p.y) for p in trajectory.points] == [
         (p.pose.position.x, p.pose.position.y) for p in node.pred.publish.call_args.args[0].poses]
     assert node.drive.publish.call_args.args[0].drive.speed > 0.

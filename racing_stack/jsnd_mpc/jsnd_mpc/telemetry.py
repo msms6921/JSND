@@ -1,6 +1,6 @@
 """Diagnostics and post-observation residuals. No control dependency on future samples."""
 from collections import Counter, deque
-from math import cos, sin, hypot
+from math import cos, sin, hypot, isfinite
 
 import numpy as np
 
@@ -9,7 +9,7 @@ from .reference import wrap
 
 
 class DriveSummary:
-    """Bounded, per-report aggregates for SIM sessions without a rosbag."""
+    """Bounded, per-report aggregates for sessions without a rosbag."""
 
     def __init__(self):
         self.last_angle = None
@@ -17,9 +17,18 @@ class DriveSummary:
 
     def _clear(self):
         self.stops = Counter()
+        self.fallbacks = self.edges = 0
+        self.bridged = Counter()
+        self.replans = Counter()
         self.modes = Counter()
         self.samples = self.confirmed = 0
         self.steer_tv = self.lateral_squared = self.peak_ms = 0.
+        self.motor_peaks = {}
+
+    def motor(self, channel, erpm):
+        if isfinite(erpm):
+            key = channel + '_peak_abs_erpm'
+            self.motor_peaks[key] = max(self.motor_peaks.get(key, 0.), abs(erpm))
 
     def observe(self, angle):
         if self.last_angle is not None:
@@ -28,6 +37,10 @@ class DriveSummary:
         self.samples += 1
 
     def success(self, data):
+        self.fallbacks += int(data.get('status') == 'fallback')
+        self.edges += int(bool(data.get('at_edge')))
+        if data.get('replanned_for'):
+            self.replans[data['replanned_for']] += 1
         self.modes[data['state']] += 1
         self.confirmed += int(data['previous_input_confirmed'])
         self.lateral_squared += data['lateral_m'] ** 2
@@ -36,9 +49,12 @@ class DriveSummary:
     def take(self):
         n = self.modes.total()
         report = dict(feasible_by_state=self.modes, previous_mux_matches=self.confirmed,
+                      fallback_commands=self.fallbacks, replanned_for=self.replans,
+                      edge_commands=self.edges, bridged=self.bridged,
                       stop_commands=self.stops, gym_samples=self.samples,
                       steer_tv_rad=round(self.steer_tv, 4), max_success_ms=round(self.peak_ms, 2),
                       local_rms_mm=round(1000*(self.lateral_squared/n)**.5, 2) if n else None)
+        report.update(self.motor_peaks)
         self._clear()
         return report
 

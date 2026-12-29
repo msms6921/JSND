@@ -73,6 +73,21 @@ def test_report_separates_steering_and_tracking_and_preserves_stop_counts():
     assert not report['stop_commands']
 
 
+def test_motor_report_preserves_zero_and_distinguishes_missing_feedback():
+    summary = DriveSummary()
+    summary.motor('command', 2307.)
+    summary.motor('command', 0.)
+    summary.motor('measured', 0.)
+    report = summary.take()
+    assert report['command_peak_abs_erpm'] == 2307.
+    assert report['measured_peak_abs_erpm'] == 0.
+    summary.motor('measured', -42.)
+    summary.motor('command', float('nan'))
+    report = summary.take()
+    assert report['measured_peak_abs_erpm'] == 42.
+    assert 'command_peak_abs_erpm' not in report
+
+
 def test_recovery_virtual_obstacle_guards():
     now = 42_000_000_000
     states = np.zeros((3, 7))

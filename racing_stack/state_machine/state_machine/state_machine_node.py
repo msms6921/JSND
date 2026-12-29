@@ -821,9 +821,13 @@ class StateMachine(Node):
             self.obstacles_perception = data.obstacles[:]
             self.obstacles = data.obstacles
             obstacles_in_interest = []
+            # Beyond half a lap the modular gap means "behind us". On a track
+            # barely longer than interest_horizon_m, an object just passed would
+            # otherwise count as one ~20 m ahead and hold the car in TRAILING.
+            horizon = min(self.interest_horizon_m, 0.5 * self.track_length)
             for obs in data.obstacles:
                 gap = (obs.s_start - self.cur_s) % self.track_length
-                if gap < self.interest_horizon_m:
+                if gap < horizon:
                     obstacles_in_interest.append(obs)
             self.obstacles_in_interest = obstacles_in_interest
 

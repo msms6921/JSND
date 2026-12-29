@@ -7,7 +7,7 @@
     perception   : detect (C++) + tracking (Python)  (/scan -> /detect/raw_obstacles -> /tracking/obstacles_raw)
     state machine: state_machine                     (/tracking/obstacles + raceline -> /local_waypoints, /behavior_strategy, /state_machine)
     planning     : spliner_node                      (avoidance spline -> /planner/avoidance/otwpnts)
-    control      : controller_manager or SIM-only mpc_controller (/behavior_strategy -> high_level/ackermann_cmd)
+    control      : controller_manager or mpc_controller (/behavior_strategy -> high_level/ackermann_cmd)
 
   The virtual opponent and its obstacle injection (/tracking/obstacles with
   Frenet fields) come from base_system -> low_level -> virtual_perception pkg
@@ -22,20 +22,20 @@
   <arg name="map"        description="Map name (folder in stack_master/maps/)"/>
   <arg name="sim"        default="false" description="Use simulator (true) or real hardware (false)"/>
   <!-- Validate before including base_system, which may launch vehicle drivers. -->
-  <arg name="controller" default="pure_pursuit" description="Controller selection. mpc selects MPCC and requires sim:=true">
+  <arg name="controller" default="pure_pursuit" description="Controller selection. mpc selects MPCC (PF on hardware)">
     <choice value="pure_pursuit"/>
     <choice value="mpc"/>
   </arg>
-  <arg name="vehicle_profile" default="sim" description="MPCC prediction model only. Gym physics always uses SIM">
+  <let name="default_profile" value="sim" if="$(var sim)"/>
+  <let name="default_profile" value="jsnd_car" unless="$(var sim)"/>
+  <arg name="vehicle_profile" default="$(var default_profile)" description="MPCC prediction model only. Gym physics always uses SIM">
     <choice value="sim"/>
     <choice value="jsnd_car"/>
   </arg>
   <arg name="calibration_file" default="" description="Optional profile-specific MPCC calibration YAML path"/>
-  <include file="$(find-pkg-share jsnd_mpc)/launch/validate_mpc.launch.py" if="$(equals $(var controller) mpc)">
-    <arg name="sim" value="$(var sim)"/>
-  </include>
   <arg name="localization" default="pf" description="Real-car localization backend: cartographer | pf | kiss (ignored when sim:=true)"/>
   <arg name="virtual"    default="$(var sim)" description="Inject a virtual opponent + static obstacles (on by default in sim, off on the real car; e.g. virtual:=true to overlay a virtual opponent onto the real LiDAR)"/>
+  <include file="$(find-pkg-share jsnd_mpc)/launch/validate_mpc.launch.py" if="$(equals $(var controller) mpc)"/>
   <arg name="ot_planner" default="lane_change"
        description="Overtake planner to run and listen to: lane_change (lane_change_planner) or sqp (sqp_planner)"/>
   <arg name="control_topic" default="/local_waypoints"

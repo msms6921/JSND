@@ -147,6 +147,17 @@ class Deadline:
         if self.future is not None:
             raise RuntimeError('solver still busy')
         self.start = monotonic()
+        self.retried = False
+        self.valid = True
+        self.future = executor.submit(function, *args)
+
+    def retry(self, executor, function, *args):
+        """Replace a discarded result once, without restarting the watchdog."""
+        if self.future is not None or self.valid or self.retried:
+            raise RuntimeError('no retry slot')
+        if monotonic()-self.start >= self.timeout:
+            raise TimeoutError('watchdog timeout')
+        self.retried = True
         self.valid = True
         self.future = executor.submit(function, *args)
 

@@ -40,7 +40,7 @@ source install/local_setup.bash
 
 ## 기존 Gym에서 PP와 MPCC 선택
 
-기본 제어기는 기존 Pure Pursuit다. **`controller:=mpc`로 MPCC를 선택한다.** 선택값은 `pure_pursuit`와 `mpc` 두 가지다. 독립 패키지 `jsnd_mpc`는 시뮬레이션 전용이다.
+기본 제어기는 기존 Pure Pursuit다. **`controller:=mpc`로 MPCC를 선택한다.** 선택값은 `pure_pursuit`와 `mpc` 두 가지다. 실차에서 `jsnd_mpc`를 선택할 때는 [실차 MPCC 점검 절차](docs/mpcc.md#실차-mpcc)를 먼저 확인한다.
 [실행·초기 위치·기록·검증 안내](docs/mpcc.md), [차량 파라미터](docs/vehicle_parameters.md),
 [조향과 정적 장애물 개선 시험](docs/mpcc_iterations.md), [초기 PP 비교](docs/mpcc_benchmark.md)를 참고한다.
 
@@ -62,7 +62,7 @@ source install/local_setup.bash
 일반 JSND 터미널에서 바로 실행한다. `sim:=true`가 [로컬 통신 및 Gym 설정](docs/mpcc.md#sim-실행)을 적용한다. [Jetson 비교 결과](docs/dds_benchmark.md)에 따라 실차와 SIM 모두 CycloneDDS와 도메인 173을 사용한다. 각 실행 사이에 Ctrl+C로 종료한다.
 `test0`에서 MPCC는 첫 경로점에 정지 상태로 배치된다. RViz의 pitwall에 `MPCC ready`가 뜨면 **Ego control → Keyboard**를 선택하고 **A**로 자율주행을 승인한다. 방향키를 놓고 **H**를 누르면 수동으로 돌아간다. **Views → Ego close-up**을 더블클릭하면 차량이 확대된다.
 
-**Views → MPCC horizon**을 더블클릭하면 차량을 따라가며 앞으로 1.97초의 [예측 궤적과 차체 이동 범위](docs/mpcc.md#rviz-예측-표시)를 볼 수 있다. MPCC의 고정 2 m/s 상한은 해제했다. [설정](jsnd_mpc/config/controller.yaml)의 `speed_max: null`에서 구간별 속도와 곡률, 가감속에 따라 목표가 바뀐다.
+**Views → MPCC horizon**을 더블클릭하면 차량을 따라가며 앞으로 1.47초의 [예측 궤적과 차체 이동 범위](docs/mpcc.md#rviz-예측-표시)를 볼 수 있다. MPCC의 고정 2 m/s 상한은 해제했다. [설정](jsnd_mpc/config/controller.yaml)의 `speed_max: null`에서 구간별 속도와 곡률, 가감속에 따라 목표가 바뀐다. 실차 목표 속도는 `car_speed_max`(현재 1.5 m/s)로 제한한다.
 
 SIM의 MPCC는 현재 기준 경로에서 0.50 m 이상 1.20 m 미만 벗어나면 [저속 복귀](docs/mpcc.md#경로-이탈-시-저속-복귀)를 계산한다. 예측 궤적이 검사를 통과하면 pitwall에 `MPCC low-speed re-entry`가 표시되고 목표 속도가 최대 0.55 m/s로 제한된다. 복귀가 불가능하면 `MPCC stop`과 사유를 표시한다.
 
@@ -75,7 +75,7 @@ ros2 launch stack_master race.launch.xml map:=test0 sim:=true
 
 ## 실차 실행
 
-사용자가 실행했던 다음 명령을 그대로 사용합니다:
+기본 제어기는 Pure Pursuit입니다. 아래 예시의 `test0`은 실제 트랙에 맞는 맵 이름으로 바꾸세요. 실차 MPCC는 [실차 MPCC 점검 절차](docs/mpcc.md#실차-mpcc)를 따르세요.
 
 ```bash
 ros2 launch stack_master race.launch.xml map:=test0

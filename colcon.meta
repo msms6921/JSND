@@ -1,0 +1,7 @@
+{
+  "names": {
+    "range_lib": {
+      "cmake-args": ["-DWITH_CUDA=OFF"]
+    }
+  }
+}
