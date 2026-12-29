@@ -1,31 +1,64 @@
-# ksh 브랜치: 실차 MPC
+# JSND_lsh 실차 MPCC 개발 환경
 
-`main`(`faf9c96`)을 기준으로, 시뮬 전용이던 MPC(`jsnd_mpc`)를 실차에서도 실행할 수 있게 수정한 브랜치다.
-2026-12-29 작업 내용 기준이다. `12_29_3`에서 최대 1.2 m/s로 실차 주행을 확인했고, **제동거리는 검증 전**이다.
+`ksh`의 커밋 `6ad154e`에서 시작한 작업공간이다. 아래 12월 29일 실차 기록은 기존 `ksh`의 결과다.
+**2026-12-30 현재 JSND_lsh의 30 Hz MPCC는 실차 시험 중 자동 해제되었다.**
+[시험 결과와 미해결 문제](learning_mpc/CAR.md#2026-12-30-실차-시험)를 확인한다.
 
-- 전체 빌드와 스택 설명: [racing_stack/README.md](racing_stack/README.md)
-- MPC 상세 문서: [racing_stack/docs/mpcc.md](racing_stack/docs/mpcc.md)
+- [전체 빌드와 스택 설명](racing_stack/README.md)
+- [MPC 상세 문서](racing_stack/docs/mpcc.md)
 
-## 실행
+## 빌드와 점검
 
-`ksh_run`은 NUC의 `~/.bashrc`에 있는 함수다. ksh 코드가 맞는지, 다른 launch가 켜져 있지 않은지 확인한 뒤 MPC를 실행한다.
-
-```bash
-ksh_run sim:=true          # 시뮬 (기본 맵 12_29_3)
-ksh_run map:=12_29_3       # 실차. sim:=true를 빼면 실차 모드다
-```
-
-`ksh_run`이 없는 환경에서는 다음과 같이 실행한다.
+이 NUC에서 시스템 ROS 2 Jazzy와 이 폴더의 패키지를 함께 사용한다.
+`./lsh`는 실행할 때마다 터미널의 기존 ROS 설정을 비우고 환경을 구성한다.
+터미널 자체의 설정은 바뀌지 않는다. `ksh_run`은 다른 작업공간을 사용한다.
 
 ```bash
-source ~/ksh/install/local_setup.bash
-ros2 pkg prefix jsnd_mpc   # ~/ksh/install/jsnd_mpc 인지 확인
-ros2 launch stack_master race.launch.xml controller:=mpc map:=12_29_3
+cd ~/JSND_lsh
+./lsh build     # 최초 설치 또는 변경 후 재빌드
+./lsh check     # 패키지, MPCC 모듈, 공유 라이브러리 경로 확인
+./lsh test      # MPCC 및 stack_master 오프라인 테스트
 ```
 
-`source` 없이 `ros2 launch`를 실행하면 `.bashrc` 설정에 따라 `~/JSND` 코드가 실행된다.
+인자 없이 `./lsh`를 실행하면 점검만 한다. 빌드 산출물과 의존성은 이 폴더의
+`build/`와 `install/`에 저장하고 실행 로그는 `log/`에 남긴다.
+
+## 실차 데이터 수집과 오프라인 분석
+
+이미 차량 토픽이 발행되는 상태에서 별도 터미널로 기록한다. 이 명령은 드라이버와 제어기를 시작하지 않는다.
+**Ctrl+C는 기록만 종료한다.** 종료 후 보고서를 자동 생성한다. 학습 결과를 차량에 자동 적용하지 않는다.
+
+```bash
+cd ~/JSND_lsh
+./lsh record --label stationary --duration 20
+./lsh analyze                 # 최근 완료 세션 다시 분석
+./lsh data-test               # 격리된 ROS 녹화와 합성 데이터 분석
+```
+
+주행 데이터의 `identify`, `train`, `evaluate` 사용법과 논문 비교는
+[실차 데이터 수집 및 분석 안내](learning_mpc/study/README.md)를 참고한다.
+
+## 논문 기반 GP-MPCC 실험
+
+`./lsh paper`는 ETH 1:24 소형차의 온라인 GP-MPCC 폐루프 모사를 실행한다.
+`./lsh paper --track 12_29_3`은 같은 모사 차량으로 JSND 지도를 사용한다.
+`./lsh paper test`로 연구용 코드를 검사한다. [학습 방식, 옵션과 결과 해석](learning_mpc/README.md)을 참고한다.
+
+## JSND 차량용 L4acados ROS 2 연동
+
+`./lsh paper-ros-test`는 별도의 DDS 도메인과 루프백에서 모의 센서, 패드, 명령 변환을 검사한다.
+`./lsh paper check-map`은 12_29_3 지도에서 JSND 제어기의 위치별 계산을 확인한다.
+`./lsh paper-shadow`는 실행 중인 차량 토픽을 구독하고 계산 결과를 `/paper_shadow/` 아래에만 발행한다.
+`./lsh paper-car 지도이름`은 물리 장치가 연결되는 실차용 명령이다. 출발 시험에서 정지 요청이 반복돼 연속 주행 검증이 남아 있다.
+[실차 인터페이스와 시험 범위](learning_mpc/CAR.md)를 확인한다.
+
+## 기존 MPCC 실행
 
 ### 시뮬
+
+`~/JSND_lsh`에서 `./lsh sim`으로 기본 지도 `12_29_3`을 연다.
+다른 지도는 `./lsh sim 지도이름`으로 지정한다. RViz가 필요하면 같은 폴더에서
+두 번째 터미널을 열어 `./lsh pitwall sim`을 실행한다.
 
 1. RViz의 pitwall에서 `MPCC ready`를 확인한다.
 2. **Ego control → Keyboard**를 선택한다.
@@ -33,19 +66,12 @@ ros2 launch stack_master race.launch.xml controller:=mpc map:=12_29_3
 
 ### 실차
 
-터미널 1에서 주행 스택을 실행한다. NUC의 IP는 NUC에서 `hostname -I`로 확인한다.
+실차 모드에서는 지도 이름을 생략할 수 없다. 현장 점검을 마치고 실제 트랙과 지도가
+일치할 때만 NUC의 `~/JSND_lsh`에서 `./lsh car 지도이름`으로 실행한다.
+이 명령은 PF 위치 추정과 `jsnd_car` 프로필을 사용한다.
 
-```bash
-ssh jsnd@<NUC_IP>
-ksh_run map:=<현재 트랙 맵>
-```
-
-실차 launch는 RViz를 띄우지 않는다. 터미널 2(노트북 또는 모니터가 연결된 NUC)에서 따로 실행한다.
-노트북 설치 방법은 [READMEforlaptop.md](racing_stack/READMEforlaptop.md)를 참고한다.
-
-```bash
-ros2 launch stack_master pitwall.launch.xml race:=true
-```
+실차 launch는 RViz를 띄우지 않는다. 모니터가 연결된 NUC에서는 두 번째 터미널에서
+`./lsh pitwall car`를 실행한다. 별도 노트북에서는 [노트북 설정](racing_stack/READMEforlaptop.md)을 참고한다.
 
 1. 첫 시험은 구동 바퀴를 바닥에서 띄우고 한다.
 2. 스캔과 지도가 맞는지 확인한다. 어긋나면 **2D Pose Estimate**로 위치와 방향을 지정한다.
@@ -69,9 +95,11 @@ ros2 launch stack_master pitwall.launch.xml race:=true
 |---|---|
 | `missing or stale servo` | 스틱 중립에서 LB를 짧게 눌렀다 놓는다. 조향이 움직일 수 있다 |
 | `MPCC stop` | 실차에서는 `ros2 topic echo /mpc/diagnostics`로 원인을 확인한다 |
-| `중단: 다른 launch가 이미 켜져 있습니다` | 먼저 실행한 launch를 `Ctrl+C`로 종료한다 |
+| `실행 중인 주행 스택을 확인하세요` | 먼저 실행한 launch를 `Ctrl+C`로 종료한다 |
 
-## main에서 바뀐 내용
+## ksh에서 이어받은 개발 기록
+
+> 아래의 장애물 대기 및 자동 재출발 설명에는 이 커밋에 포함되지 않은 `avoid_hold.py`와 `tools/car_block_trials.py` 관련 내용이 있다. 현재 코드에서 10초 대기 동작을 전제로 운용하지 않는다.
 
 ### MPC 제어기 (`racing_stack/jsnd_mpc`)
 

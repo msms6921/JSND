@@ -29,6 +29,10 @@ def expand(monkeypatch, tmp_path):
         name = node.node_name.removeprefix(Node.UNSPECIFIED_NODE_NAMESPACE)
         assert name not in calls
         environments[name] = context.environment.copy()
+        if name == '/mpc_controller':
+            from launch.utilities import perform_substitutions
+            expected = 'paper_controller' if context.launch_configurations.get('mpc_backend') == 'paper' else 'mpc_controller'
+            assert Path(perform_substitutions(context, node.cmd[0])).name == expected
         calls[name] = params.pop(node.node_name, {})
         if name in ('/state_machine', '/static_avoidance_planner'):
             files = context.launch_configurations['global_params']
@@ -205,7 +209,20 @@ def test_real_controller_selection(expand, controller):
             sim=False, vehicle_profile='jsnd_car', virtual=False, calibration_file='')
 
 
+def test_paper_car_selection(expand, monkeypatch):
+    monkeypatch.setenv('JSND_PAPER_MODE', 'active')
+    run, nodes = expand
+    run(controller='mpc', mpc_backend='paper', localization='pf', vehicle_profile='jsnd_car')
+    assert nodes['/simple_mux']['hardware_mpcc']
+    assert nodes['/mpc_controller']['vehicle_profile'] == 'jsnd_car'
+    assert not nodes['/mpc_controller']['sim']
+    assert '/controller_manager' not in nodes
+    assert '/particle_filter' in nodes
+
+
 @pytest.mark.parametrize('args,reason', [
+    ({'controller': 'mpc', 'mpc_backend': 'paper', 'sim': 'true'}, 'CAR stack'),
+    ({'controller': 'mpc', 'mpc_backend': 'paper'}, 'paper-car'),
     ({'controller': 'mpc', 'virtual': 'true'}, 'virtual:=false'),
     ({'controller': 'mpc', 'localization': 'kiss'}, 'localization:=pf'),
     ({'controller': 'mpc', 'vehicle_profile': 'sim'}, 'vehicle_profile:=jsnd_car'),

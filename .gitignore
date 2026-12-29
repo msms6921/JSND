@@ -34,3 +34,6 @@ COLCON_IGNORE
 
 # lap_analyser lap-time logs (generated output; local only)
 /racing_stack/race_utils/f110_utils/nodes/lap_analyser/data/
+
+# Local vehicle recordings and fitted models
+/data/

@@ -117,6 +117,10 @@ class Control:
         self.edge_return = True   # False restores the immediate stop (comparisons only)
         self.edge_ticks = 0       # survives reset(), or a stopped car would never leave
         self.returning = False    # hold the edge speed until settled on the line again
+        self._setup_solvers(vehicle, c, hardware)
+        self.reset()
+
+    def _setup_solvers(self, vehicle, c, hardware):
         self.solver = Solver(vehicle, c, self.times)
         # The regular weights answer centimetre localization noise with steering.
         self.line_solver = Solver(vehicle, dict(c, steer_rate=c['car_steer_rate'],
@@ -129,7 +133,6 @@ class Control:
         recovery = dict(c, steer_max=c['recovery_steer'], rate_max=c['recovery_rate'],
                         heading=c['recovery_heading_weight'])
         self.recovery_solver = Solver(vehicle, recovery, self.times)
-        self.reset()
 
     def new_reference(self):
         return Reference(**{k: self.cfg[k] for k in (

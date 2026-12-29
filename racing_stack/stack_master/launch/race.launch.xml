@@ -26,6 +26,12 @@
     <choice value="pure_pursuit"/>
     <choice value="mpc"/>
   </arg>
+  <arg name="mpc_backend" default="native">
+    <choice value="native"/>
+    <choice value="paper"/>
+  </arg>
+  <let name="mpc_executable" value="mpc_controller"/>
+  <let name="mpc_executable" value="paper_controller" if="$(equals $(var mpc_backend) paper)"/>
   <let name="default_profile" value="sim" if="$(var sim)"/>
   <let name="default_profile" value="jsnd_car" unless="$(var sim)"/>
   <arg name="vehicle_profile" default="$(var default_profile)" description="MPCC prediction model only. Gym physics always uses SIM">
@@ -192,7 +198,7 @@
     <param name="save_yaml_path" value="$(find-pkg-share stack_master)/config/controller.yaml"/>
     <param name="sim" value="$(var sim)"/>
   </node>
-  <node pkg="jsnd_mpc" exec="mpc_controller" name="mpc_controller" output="screen"
+  <node pkg="jsnd_mpc" exec="$(var mpc_executable)" name="mpc_controller" output="screen"
         if="$(equals $(var controller) mpc)">
     <param name="sim" value="$(var sim)" type="bool"/>
     <param name="virtual" value="$(var virtual)" type="bool"/>

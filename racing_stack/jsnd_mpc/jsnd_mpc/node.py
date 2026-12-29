@@ -66,8 +66,17 @@ class Superseded(ValueError):
 
 
 class ControllerNode(Node):
+    control_class = Control
+    controller_name = 'MPCC'
+    shadow = False
+
     def __init__(self):
-        super().__init__('mpc_controller')
+        super().__init__('paper_shadow' if self.shadow else 'mpc_controller')
+        prefix = '/paper_shadow' if self.shadow else ''
+
+        def publisher(message, topic, depth):
+            return self.create_publisher(message, prefix + topic, depth)
+
         self.sim = self.declare_parameter('sim', False).value
         profile = self.declare_parameter('vehicle_profile', 'sim').value
         virtual = self.declare_parameter('virtual', True).value
@@ -77,12 +86,12 @@ class ControllerNode(Node):
         config = Path(get_package_share_directory('jsnd_mpc'))/'config'
         stack = Path(get_package_share_directory('stack_master'))/'config'
         self.p = load_vehicle(profile, calibration, stack, config)
-        self.control = Control(self.p, config, stack, hardware=not self.sim)
+        self.control = self.control_class(self.p, config, stack, hardware=not self.sim)
         self.c = self.control.cfg
         self.fallback = Fallback(self.control, load_limits(config))
         self.resume = None      # failure kind to clean up before the next solve
         self.served = False     # a fallback command was sent in this tick
-        self.metadata = json.dumps(dict(controller='MPCC', solver='acados SQP_RTI HPIPM',
+        self.metadata = json.dumps(dict(controller=self.controller_name, shadow=self.shadow, solver='acados SQP_RTI HPIPM',
                                         intervals_s=self.control.times.tolist(), vehicle=asdict(self.p), config=self.c,
                                         fallback=self.fallback.limits,
                                         gym_ground_truth=self.sim, virtual=virtual), allow_nan=False)
@@ -120,9 +129,9 @@ class ControllerNode(Node):
             self.create_subscription(Float64, '/vesc/commands/motor/speed',
                                      lambda msg: self.summary.motor('command', msg.data),
                                      qos_profile_sensor_data)
-        self.drive = self.create_publisher(AckermannDriveStamped, '/vesc/high_level/ackermann_cmd', 1)
-        self.info = self.create_publisher(String, '/mpc/diagnostics', 10)
-        self.events = self.create_publisher(String, '/pitwall/events', 1)
+        self.drive = publisher(AckermannDriveStamped, '/vesc/high_level/ackermann_cmd', 1)
+        self.info = publisher(String, '/mpc/diagnostics', 10)
+        self.events = publisher(String, '/pitwall/events', 1)
         self.last_event = None
         self.recovering = False
         self.recovery_map = None
@@ -134,12 +143,12 @@ class ControllerNode(Node):
                 self.obstacles[kind] = None
                 self.create_subscription(ObstacleArray, f'/sim/{kind}_obstacles',
                                          lambda m, k=kind: self.obstacles.update({k: m}), 1)
-        self.errors = self.create_publisher(String, '/mpc/residual', 10)
-        self.meta = self.create_publisher(String, '/mpc/parameters', 1)
-        self.pred = self.create_publisher(RosPath, '/mpc/predicted_path', 1)
-        self.markers = self.create_publisher(MarkerArray, '/mpc/prediction_markers', 1)
-        self.plan = self.create_publisher(RosPath, '/mpc/reference_path', 1)
-        self.body = self.create_publisher(Marker, '/mpc/footprint', 1)
+        self.errors = publisher(String, '/mpc/residual', 10)
+        self.meta = publisher(String, '/mpc/parameters', 1)
+        self.pred = publisher(RosPath, '/mpc/predicted_path', 1)
+        self.markers = publisher(MarkerArray, '/mpc/prediction_markers', 1)
+        self.plan = publisher(RosPath, '/mpc/reference_path', 1)
+        self.body = publisher(Marker, '/mpc/footprint', 1)
         self.create_subscription(Odometry, '/car_state/odom', lambda m: self.sample('odom', m), 5)
         if self.sim:
             self.create_subscription(JointState, '/mpc/sim_state', lambda m: self.sample('gt', m), 5)
@@ -441,7 +450,8 @@ class ControllerNode(Node):
             delay_ns = 0 if self.sim else round(self.c['steer_delay']*1e9)
             self.residuals.add(t+delay_ns, z, result, stamp(cmd), strategy.state)
             data = diagnostics(self.p, z, result)
-            data.update(status='feasible', reason='', stamp_ns=stamp(cmd), state_ns=t,
+            data.update(result.get('backend_metrics', {}))
+            data.update(controller=self.controller_name, shadow=self.shadow, status='feasible', reason='', stamp_ns=stamp(cmd), state_ns=t,
                         recovering=self.recovering, offset_m=result['offset_m'],
                         recovery_end_m=result['recovery_end_m'],
                         strategy_ns=stamp(strategy), state=strategy.state, profile=self.p.profile,
@@ -553,7 +563,7 @@ class ControllerNode(Node):
             self.pred.publish(path(cmd.header.stamp, []))
             self.show_prediction(cmd.header.stamp)
         data = dict(
-            status='stop', reason=reason, profile=self.p.profile, stamp_ns=stamp(cmd),
+            controller=self.controller_name, shadow=self.shadow, status='stop', reason=reason, profile=self.p.profile, stamp_ns=stamp(cmd),
             speed=0., steer=0., state=self.strategy.state if self.strategy else None,
             violation=any(s in reason for s in ('infeasible', 'bounds', 'violation', 'footprint',
                                                  'obstacle in ')))

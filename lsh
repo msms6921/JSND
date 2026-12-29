@@ -1,0 +1,190 @@
+#!/bin/bash
+# Keep ROS overlays, Python imports and build settings local to this worktree.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    echo 'source 대신 ./lsh 를 실행하세요.' >&2
+    return 2
+fi
+set -eo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+cd "$root"
+
+usage() {
+    cat <<'HELP'
+./lsh build                의존성 설치 및 전체 빌드
+./lsh check                패키지 경로와 MPCC 라이브러리 검사 (기본, 노드 실행 없음)
+./lsh test                 오프라인 MPCC 및 ROS 연동 테스트
+./lsh record [--label 이름] [--duration 초]  차량 토픽 수동 기록 및 종료 후 분석
+./lsh analyze [세션]        주행 보고서 및 동기화 CSV 생성
+./lsh identify [세션]       속도 응답 지연 및 이득 추정
+./lsh train [세션]          JSND 잔차 GP 오프라인 학습
+./lsh evaluate [세션] [--model 경로]  보류 구간 또는 별도 주행 평가
+./lsh manual-record {0|1|2|3} [analysis|validation]  F710 수동 전용, 자동 기록 (실차)
+./lsh step-preview [--duration 초]  F710 비구동 입력 시험
+./lsh step-report [세션]    1.0 / 1.5 / 2.0 m/s 구간 분석
+./lsh record --level 1 --role analysis   단계별 수동 기록 (구동 없음)
+./lsh data-test            격리된 수집 및 분석 통합 시험
+./lsh paper [옵션]          ETH 소형차 GP-MPCC 오프라인 실험 (--help 참고)
+./lsh paper jsnd-offline [verify]  JSND 주행 4건 GP 학습·검증 (verify는 저장 모델만 검증)
+./lsh paper-ros-test        격리된 ROS 2 메시지 및 mux 시험 (장치 접근 없음)
+./lsh paper-shadow          기존 실차 토픽 수신, /paper_shadow 아래에만 결과 발행
+./lsh paper-car <지도>     실차 L4acados 스택 (물리 패드 승인 필요)
+./lsh sim [지도]           시뮬레이션 (기본 12_29_3)
+./lsh car <지도>           실차 MPCC 스택 실행 (현장 안전 점검 필요)
+./lsh pitwall sim|car      해당 모드의 RViz 관제 화면
+HELP
+}
+mode=${1:-check}
+case "$mode" in
+    -h|--help|help) usage; exit 0 ;;
+    paper|record|step-preview|step-report|analyze|identify|train|evaluate|data-test) ;;
+    build|test|check) (( $# <= 1 )) || { usage; exit 2; } ;;
+    paper-shadow|paper-ros-test) (( $# == 1 )) || { usage; exit 2; } ;;
+    manual-record) [[ ($# == 2 || $# == 3) && $2 =~ ^[0-3]$ && ${3:-analysis} =~ ^(analysis|validation)$ ]] || { usage; exit 2; } ;;
+    car|paper-car) (( $# == 2 )) || { usage; exit 2; } ;;
+    sim) (( $# <= 2 )) || { usage; exit 2; } ;;
+    pitwall) [[ $# == 2 && ( $2 == sim || $2 == car ) ]] || { usage; exit 2; } ;;
+    *) usage; exit 2 ;;
+esac
+
+# Re-exec once with a clean environment, even from a VS Code shell using another overlay.
+if [[ ${LSH_CLEAN_SHELL:-} != "$root" ]]; then
+    keep=()
+    for var in USER LOGNAME TERM DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS; do
+        if [[ -v $var ]]; then keep+=("$var=${!var}"); fi
+    done
+    exec /usr/bin/env -i "${keep[@]}" HOME="$HOME" PATH=/usr/bin:/bin:/usr/local/bin \
+        LANG=C.UTF-8 PYTHONNOUSERSITE=1 LSH_CLEAN_SHELL="$root" /bin/bash "$root/lsh" "$@"
+fi
+unset LSH_CLEAN_SHELL
+export ROS_LOG_DIR="$root/log/ros" ROS_HOME="$root/log/ros_home"
+export TMPDIR="$root/build/.tmp" XDG_CACHE_HOME="$root/build/.home/.cache"
+case "$mode" in
+    build|check|test|paper|paper-ros-test|record|step-preview|step-report|analyze|identify|train|evaluate|data-test) export HOME="$root/build/.home" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 ;;
+esac
+mkdir -p "$TMPDIR" "$root/build/.home" "$ROS_LOG_DIR" "$ROS_HOME"
+
+if [[ $mode == build ]]; then
+    JOBS=6 bash setup_jazzy_deps.bash
+fi
+source /opt/ros/jazzy/setup.bash
+if [[ $mode == build ]]; then
+    export MAKEFLAGS=-j3 CMAKE_BUILD_PARALLEL_LEVEL=3
+    colcon build --symlink-install --base-paths racing_stack --parallel-workers 3 \
+        --cmake-args -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 \
+        -DPYTHON_EXECUTABLE=/usr/bin/python3
+fi
+if [[ ! -f install/local_setup.bash ]]; then
+    echo "이 작업공간에서 먼저 ./lsh build 를 실행하세요." >&2
+    exit 1
+fi
+source "$root/install/local_setup.bash"
+set -u
+
+case "$mode" in
+    record)
+        export ROS_DOMAIN_ID=173 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+        export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET CYCLONEDDS_URI="file://$root/racing_stack/cyclonedds.xml"
+        ;;
+    manual-record)
+        exec 9>"$root/log/lsh-run.lock"
+        flock -n 9 || { echo "다른 주행 스택 실행 중" >&2; exit 1; }
+        export ROS_DOMAIN_ID=69 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+        export ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+        export CYCLONEDDS_URI="<CycloneDDS><Domain><General><Interfaces><NetworkInterface address='127.0.0.1'/></Interfaces><AllowMulticast>false</AllowMulticast></General><Discovery><Tag>manual_record_$$</Tag><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>40</MaxAutoParticipantIndex><Peers><Peer Address='127.0.0.1'/></Peers></Discovery></Domain></CycloneDDS>"
+        exec python3 -u -m learning_mpc.study.manual "$2" "${3:-analysis}"
+        ;;
+    data-test)
+            export ROS_DOMAIN_ID=68 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+            export ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT
+            export CYCLONEDDS_URI="<CycloneDDS><Domain><General><Interfaces><NetworkInterface address='127.0.0.1'/></Interfaces><AllowMulticast>false</AllowMulticast></General><Discovery><Tag>data_test_$$</Tag><ParticipantIndex>auto</ParticipantIndex><Peers><Peer Address='127.0.0.1'/></Peers></Discovery></Domain></CycloneDDS>"
+            exec python3 -u -m learning_mpc.study.tests
+            ;;
+esac
+case "$mode" in
+    record|step-preview|step-report|analyze|identify|train|evaluate) exec python3 -u -m learning_mpc.study "$@" ;;
+esac
+
+if [[ $mode == paper ]]; then
+    shift
+    exec /bin/bash "$root/learning_mpc/run.bash" "$@"
+fi
+
+# The controller is a Python entry point loading a compiled solver and acados.
+# Check both the ROS package index and the libraries actually loaded.
+python3 -B - <<'PY'
+import os
+from pathlib import Path
+from ament_index_python.packages import get_package_prefix
+import _jsnd_mpcc
+import jsnd_mpc.node
+import range_libc
+
+root = Path.cwd()
+for pkg in ('stack_master', 'jsnd_mpc', 'controller', 'vesc_driver', 'particle_filter', 'state_machine'):
+    prefix = Path(get_package_prefix(pkg)).resolve()
+    if prefix != root / 'install' / pkg:
+        raise SystemExit(f'잘못된 패키지 경로 {pkg} → {prefix}')
+    print(pkg, prefix)
+share = root / 'install/stack_master/share/stack_master'
+for path in (share / 'launch/race.launch.xml', share / 'launch/pitwall.launch.xml',
+             share / 'config/SIM/cyclonedds.xml', share / 'config/CAR/cyclonedds.xml'):
+    if not path.is_file() or not path.resolve().is_relative_to(root):
+        raise SystemExit(f'실행 설정 경로 오류 {path}')
+if not os.access(root / 'install/jsnd_mpc/lib/jsnd_mpc/mpc_controller', os.X_OK):
+    raise SystemExit('mpc_controller 실행 파일을 확인하세요.')
+for module in (jsnd_mpc.node, _jsnd_mpcc, range_libc):
+    path = Path(module.__file__).resolve()
+    if not path.is_relative_to(root):
+        raise SystemExit(f'외부 모듈 {path}')
+    print(module.__name__, path)
+paths = {Path(line.split()[-1]) for line in Path('/proc/self/maps').read_text().splitlines()}
+for lib in ('libacados.so', 'libhpipm.so', 'libblasfeo.so'):
+    loaded = {path.resolve() for path in paths if path.name.startswith(lib)}
+    if not loaded or not all(path.is_relative_to(root) for path in loaded):
+        raise SystemExit(f'라이브러리 경로 오류 {lib} → {loaded}')
+    print(lib, *loaded)
+PY
+
+case "$mode" in
+    build|check) exit 0 ;;
+    paper-shadow|paper-ros-test)
+        export JSND_PAPER_MODE="${mode#paper-}"
+        exec /bin/bash "$root/learning_mpc/run.bash"
+        ;;
+    test)
+        export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+        exec python3 -m pytest -q racing_stack/jsnd_mpc/{test,test_ros} racing_stack/stack_master/test
+        ;;
+    pitwall)
+        if [[ $2 == sim ]]; then
+            exec ros2 launch stack_master pitwall.launch.xml sim:=true
+        fi
+        export ROS_DOMAIN_ID=173 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+        export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET CYCLONEDDS_URI="file://$root/racing_stack/cyclonedds.xml"
+        exec ros2 launch stack_master pitwall.launch.xml sim:=false race:=true
+        ;;
+esac
+
+map=${2-12_29_3}
+[[ $map =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || { echo '지도 이름을 확인하세요.' >&2; exit 2; }
+maps="$root/install/stack_master/share/stack_master/maps/$map"
+for file in "$map.yaml" "$map.png" global_waypoints.json speed_scaling.yaml ot_sectors.yaml; do
+    [[ -s "$maps/$file" ]] || { echo "지도 파일을 확인하세요. $maps/$file" >&2; exit 1; }
+done
+exec 9>"$root/log/lsh-run.lock"
+if ! flock -n 9 || pgrep -f '(^|[ /])ros2 launch stack_master (race|base_system|mapping|localization|low_level|quali|final)\.' >/dev/null; then
+    echo '실행 중인 주행 스택을 확인하세요. 중복 실행을 중단합니다.' >&2
+    exit 1
+fi
+case "$mode" in
+    sim) exec ros2 launch stack_master race.launch.xml controller:=mpc sim:=true "map:=$map" ;;
+    paper-car)
+        export JSND_PAPER_MODE=active
+        exec /bin/bash "$root/learning_mpc/run.bash" "$map"
+        ;;
+    car)
+        echo "실차 MPCC 스택을 실행합니다. 지도 $map"
+        exec ros2 launch stack_master race.launch.xml controller:=mpc sim:=false \
+            localization:=pf virtual:=false vehicle_profile:=jsnd_car "map:=$map"
+        ;;
+esac
