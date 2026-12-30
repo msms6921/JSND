@@ -9,6 +9,11 @@ import numpy as np
 from .reference import wrap
 
 
+# Header frame of a zero command that only waits for an object to clear.
+# simple_mux keeps autonomy armed for it, any other zero disarms.
+OBSTACLE_WAIT = 'obstacle_wait'
+
+
 def stamp(msg):
     t = msg.header.stamp
     return t.sec*1_000_000_000 + t.nanosec

@@ -24,6 +24,7 @@ import yaml
 import jsnd_mpc.control as control_module
 import jsnd_mpc.node as node_module
 import jsnd_mpc.safety as safety
+from jsnd_mpc.avoid_hold import AvoidHold
 from jsnd_mpc.control import Control
 from jsnd_mpc.hardware import HardwareState
 from jsnd_mpc.fallback import Fallback, load_limits
@@ -93,12 +94,8 @@ def tuned(p, over):
         control_module.settings = original
 
 
-def trial(job):
-    a = Obj(**dict(dict(over={}, lag=0., age=0., gain=1., flip=None, every=1, trace=False), **job))
-    points, grid = load(a.map)
-    rng = np.random.default_rng(a.seed)
-    clock = Obj(t=100.)
-    clock.ns = lambda: round(clock.t*1e9)
+def make_node(a, points, grid, clock):
+    """The CAR ControllerNode without ROS, in virtual time."""
     # A retry passes its deadline to the solver, so that needs the same clock.
     node_module.monotonic = safety.monotonic = control_module.monotonic = lambda: clock.t
     n = object.__new__(node_module.ControllerNode)
@@ -116,6 +113,8 @@ def trial(job):
     if not a.new:
         n.fallback.accept = lambda *_: None
     n.resume, n.served = None, False
+    n.hold, n.held, n.waiting = AvoidHold(c, n.p.width), False, False
+    n.clear_since = n.tracked = None
     n.get_clock = lambda: Obj(now=lambda: Time(nanoseconds=clock.ns()))
     for name in ('get_logger', 'info', 'pred', 'plan', 'markers', 'body', 'residuals', 'ready', '_context'):
         setattr(n, name, Mock())
@@ -127,6 +126,17 @@ def trial(job):
     n.recovering = n.need_reset = n.new_pose = False
     n.last_view = float('inf')
     n.line, n.length, n.recovery_map, n.pool = RacingLine(points), points[-1].s_m, grid, Pool(clock)
+    return n, pair
+
+
+def trial(job):
+    a = Obj(**dict(dict(over={}, lag=0., age=0., gain=1., flip=None, every=1, trace=False), **job))
+    points, grid = load(a.map)
+    rng = np.random.default_rng(a.seed)
+    clock = Obj(t=100.)
+    clock.ns = lambda: round(clock.t*1e9)
+    n, pair = make_node(a, points, grid, clock)
+    c = n.c
     sent = []
     n.drive = Obj(publish=lambda m: sent.append(m))
 

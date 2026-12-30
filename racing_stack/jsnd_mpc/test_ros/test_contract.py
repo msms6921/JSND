@@ -12,8 +12,9 @@ from rclpy.time import Time
 from rclpy.serialization import deserialize_message, serialize_message
 from visualization_msgs.msg import Marker, MarkerArray
 
+from jsnd_mpc.avoid_hold import AvoidHold
 from jsnd_mpc.node import ControllerNode, footprint
-from jsnd_mpc.safety import Deadline
+from jsnd_mpc.safety import OBSTACLE_WAIT, Deadline
 from jsnd_mpc.telemetry import DriveSummary
 from jsnd_mpc.vehicle import load_vehicle
 from jsnd_mpc.visualization import prediction_markers
@@ -48,6 +49,8 @@ def fake_node():
     node.strategy = None
     node.fallback = Mock(command=None)
     node.resume, node.served = None, False
+    node.hold, node.held, node.waiting = AvoidHold(node.c, node.p.width), False, False
+    node.clear_since = node.tracked = node.frenet = None
     return node
 
 
@@ -449,3 +452,77 @@ def test_moved_path_is_solved_again_instead_of_slowing_down(moving_node):
             w.y_m = y+.15*(y == 0.)*2
         node.poll()
     assert node.drive.publish.call_args.args[0].drive.speed <= .1
+
+
+def trailing(node, x, static=True):
+    msg = node.new_strategy(1.2, 'TRAILING')
+    msg.trailing_targets = [Obj(x_m=x, y_m=.6, size=.3, s_center=x, vs=0., is_static=static, is_visible=True)]
+    node.length = 20.
+    node.frenet = Obj(header=msg.header, pose=Obj(pose=Obj(position=Obj(x=0.))), twist=Obj(twist=Obj(linear=Obj(x=1.))))
+    return msg
+
+
+@pytest.mark.parametrize('driven', ['OVERTAKE', 'GB_TRACK'])
+@pytest.mark.parametrize('seen', ['fresh', 'stale', 'missing'])
+def test_blocked_path_slows_down_instead_of_stopping(moving_node, seen, driven):
+    node = moving_node
+    node.hold = AvoidHold(node.c, node.p.width)
+    node.next_cycle()
+    node.poll()
+    node.mux = node.drive.publish.call_args.args[0]
+    node.now += 1_000_000
+    node.behavior(node.new_strategy(1.2, driven))
+    assert node.hold.path is not None and node.hold.line == (driven == 'GB_TRACK')
+    node.now += 24_000_000
+    msg = trailing(node, 1.2)
+    boxes = msg.trailing_targets + [Obj(x_m=3., y_m=0., size=.3, is_static=True)]
+    age = 300_000_000 if seen == 'stale' else 0
+    header = Obj(stamp=Time(nanoseconds=node.now-age).to_msg(), frame_id='map')
+    node.tracked = None if seen == 'missing' else Obj(header=header, obstacles=boxes)
+    node.pair.latest = node.now, np.array([0., 0., 0., 1., 0., 0., 0.])
+    node.behavior(msg)
+    node.tick()
+    node.poll()
+    cmd = node.drive.publish.call_args.args[0]
+    if seen == 'fresh':
+        assert node.held and cmd.drive.speed > .8 and node.last_reason is None
+    else:
+        assert not node.held and cmd.drive.speed == 0. and cmd.header.frame_id == OBSTACLE_WAIT
+
+
+def test_wait_ends_only_after_the_way_stays_clear(moving_node, monkeypatch):
+    import jsnd_mpc.node as module
+    node = moving_node
+    clock = Obj(t=monotonic())
+    monkeypatch.setattr(module, 'monotonic', lambda: clock.t)
+    node.hold = AvoidHold(node.c, node.p.width)
+
+    def cycle(msg):
+        node.now += 25_000_000
+        clock.t += .025
+        msg.header.stamp = Time(nanoseconds=node.now).to_msg()
+        if node.frenet:
+            node.frenet.header = msg.header
+        node.pair.latest = node.now, np.array([0., 0., 0., 0., 0., 0., 0.])
+        node.behavior(msg)
+        node.tick()
+        node.job.start = clock.t      # no wall time passes in this test
+        node.poll()
+        return node.drive.publish.call_args.args[0]
+
+    for _ in range(3):
+        cmd = cycle(trailing(node, 1.5))
+        assert cmd.drive.speed == 0. and cmd.header.frame_id == OBSTACLE_WAIT and node.waiting
+    # A short detection dropout does not start the car.
+    for _ in range(5):
+        assert cycle(node.new_strategy()).drive.speed == 0.
+    cycle(trailing(node, 1.5))
+    commands = [cycle(node.new_strategy()) for _ in range(20)]
+    moving = [i for i, c in enumerate(commands) if c.drive.speed > 0.]
+    assert moving and moving[0] >= 11 and not node.waiting
+    assert commands[-1].header.frame_id == ''
+    # A fault is never a wait.
+    node.pair.latest = node.now-200_000_000, node.pair.latest[1]
+    node.tick()
+    cmd = node.drive.publish.call_args.args[0]
+    assert cmd.drive.speed == 0. and cmd.header.frame_id == '' and not node.waiting

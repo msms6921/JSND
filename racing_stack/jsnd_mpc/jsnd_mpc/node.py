@@ -24,12 +24,13 @@ from sensor_msgs.msg import JointState, Imu, LaserScan
 from std_msgs.msg import Float64, String
 from visualization_msgs.msg import Marker, MarkerArray
 
+from .avoid_hold import MIN_SPEED, AvoidHold
 from .control import Control
 from .fallback import Fallback, load_limits
 from .hardware import HardwareState
 from .recovery_map import RecoveryMap
-from .reference import RacingLine
-from .safety import Deadline, StatePair, check_recovery_obstacles, check_static_path, fresh, stamp
+from .reference import ObstacleStop, PathStop, RacingLine, trailing_cap
+from .safety import OBSTACLE_WAIT, Deadline, StatePair, check_recovery_obstacles, check_static_path, fresh, stamp
 from .telemetry import DriveSummary, Residuals, diagnostics
 from .vehicle import load_vehicle
 from .visualization import clear_prediction, prediction_markers
@@ -82,6 +83,11 @@ class ControllerNode(Node):
         self.fallback = Fallback(self.control, load_limits(config))
         self.resume = None      # failure kind to clean up before the next solve
         self.served = False     # a fallback command was sent in this tick
+        self.hold = AvoidHold(self.c, self.p.width)
+        self.held = False       # self.strategy is the old avoidance path, slowing down
+        self.waiting = False    # stopped for a standing object only
+        self.clear_since = None # monotonic time since when nothing is in the way
+        self.tracked = None
         self.metadata = json.dumps(dict(controller='MPCC', solver='acados SQP_RTI HPIPM',
                                         intervals_s=self.control.times.tolist(), vehicle=asdict(self.p), config=self.c,
                                         fallback=self.fallback.limits,
@@ -144,6 +150,8 @@ class ControllerNode(Node):
         if self.sim:
             self.create_subscription(JointState, '/mpc/sim_state', lambda m: self.sample('gt', m), 5)
         self.create_subscription(BehaviorStrategy, '/behavior_strategy', self.behavior, 1)
+        self.create_subscription(ObstacleArray, '/tracking/obstacles',
+                                 lambda m: setattr(self, 'tracked', m), 1)
         self.create_subscription(Odometry, '/car_state/odom_frenet',
                                  lambda m: setattr(self, 'frenet', m), 1)
         self.create_subscription(WpntArray, '/global_waypoints_scaled', self.track, 1)
@@ -232,11 +240,55 @@ class ControllerNode(Node):
         if self.strategy is not None and stamp(msg) <= stamp(self.strategy):
             self.reset_inputs('strategy time reversal')
             return
-        self.strategy = msg
+        self.strategy, self.held = msg, False
         if (not msg.local_wpnts or msg.state not in ('GB_TRACK', 'START', 'RECOVERY',
                                                      'OVERTAKE', 'TRAILING')
                 or (msg.state == 'TRAILING' and not msg.trailing_targets)):
             self.stop('missing path, target or unsupported state ' + msg.state)
+            return
+        if msg.state in ('OVERTAKE', 'GB_TRACK'):
+            if self.last_reason is None and not self.recovering and self.previous_input() is not None:
+                self.hold.remember(msg)
+        elif msg.state != 'TRAILING':
+            self.hold.clear()
+        elif self.hold.path is not None:
+            self.hold_path(msg)
+        if self.held or not self.blocked(msg):
+            self.clear_since = monotonic() if self.clear_since is None else self.clear_since
+        else:
+            self.clear_since = None
+
+    def hold_path(self, msg):
+        """Replace a sudden trailing stop by slowing down on the path driven so far."""
+        now, seen = self.get_clock().now().nanoseconds, self.tracked
+        if (self.pair.latest is None or seen is None or seen.header.frame_id != 'map'
+                or not fresh(now, stamp(seen), self.c['strategy_age'])
+                or not fresh(now, self.pair.latest[0], self.c['odom_age'])):
+            self.hold.clear()
+            return
+        first = self.hold.since is None
+        held = self.hold.apply(monotonic(), self.pair.latest[1], msg, seen.obstacles)
+        if held is not None:
+            self.strategy, self.held = held, True
+            if first:
+                self.get_logger().info('MPCC path blocked: slowing down on the old path')
+
+    def blocked(self, msg):
+        """A standing object ahead leaves no useful speed."""
+        if msg.state != 'TRAILING' or self.frenet is None or self.length is None:
+            return False
+        f, v = self.frenet, self.pair.latest[1][3] if self.pair.latest else 0.
+        try:
+            cap = trailing_cap(msg.trailing_targets,
+                               (f.pose.pose.position.x, f.twist.twist.linear.x), self.length, v)
+        except ObstacleStop:
+            return True
+        except ValueError:
+            return False    # reported by the solve
+        return cap < MIN_SPEED and all(o.is_static for o in msg.trailing_targets)
+
+    def may_wait(self, exc):
+        return isinstance(exc, ObstacleStop) or (self.held and isinstance(exc, PathStop))
 
     def check(self, t, strategy):
         now = self.get_clock().now().nanoseconds
@@ -306,6 +358,11 @@ class ControllerNode(Node):
                 raise ValueError('waiting for synchronized Gym state')
             t, z = self.pair.latest
             frenet = self.check(t, self.strategy)
+            if self.waiting and (self.clear_since is None
+                                 or monotonic()-self.clear_since < self.c['resume_clear_s']):
+                # One missed detection must not start the car.
+                self.stop(self.last_reason, wait=True)
+                return
             if self.need_reset:
                 self.control.reset(keep_recovery=not self.new_pose)
                 self.new_pose = False
@@ -342,7 +399,7 @@ class ControllerNode(Node):
                             None, None if self.sim else self.lead)
             self.job.future.add_done_callback(lambda _: self.ready.trigger() if self.context.ok() else None)
         except Exception as exc:
-            self.stop(str(exc))
+            self.stop(str(exc), wait=self.may_wait(exc))
 
     def retry_strategy(self, reason, result):
         # Discard the old output. Only a new solve on the updated strategy
@@ -374,7 +431,7 @@ class ControllerNode(Node):
                 result = self.job.poll()
             except Exception as exc:
                 # The fallback rechecks every input, the path, map and obstacles.
-                self.recover(str(exc), timed_out='timeout' in str(exc))
+                self.recover(str(exc), timed_out='timeout' in str(exc), wait=self.may_wait(exc))
                 return
             if result is None:
                 return
@@ -422,11 +479,13 @@ class ControllerNode(Node):
             self.check_obstacles(result['states'], self.control.times, result['recovering'], age_ns is not None)
             if monotonic()-self.job.start >= self.job.timeout:
                 raise TimeoutError('publish deadline')
-            cmd = self.command(result['speed'], result['steer'])
+            # Zero at the end of the slowed path is also waiting for the object.
+            cmd = self.command(result['speed'], result['steer'], wait=self.held and result['speed'] == 0.)
             self.recovering = result['recovering']
             if self.last_reason is not None:
                 self.last_view = 0.  # restore the preview on the first new solution
             self.last_reason = None
+            self.waiting = False
             self.sent.append((stamp(cmd), result['speed'], result['steer'], result['u']))
             overtaking = strategy.state == 'OVERTAKE' and not result['recovering']
             if age_ns is None:
@@ -470,7 +529,7 @@ class ControllerNode(Node):
         except (TimeoutError, Superseded) as exc:
             self.recover(str(exc))
         except Exception as exc:
-            self.stop(str(exc))
+            self.stop(str(exc), wait=self.may_wait(exc))
 
     def check_obstacles(self, states, intervals, recovering, replay=True):
         now = self.get_clock().now().nanoseconds
@@ -481,12 +540,12 @@ class ControllerNode(Node):
             check_static_path(self.obstacles['static'], now, self.c['strategy_age'], states, intervals,
                               self.control.body_length, self.c)
 
-    def recover(self, reason, timed_out=True):
+    def recover(self, reason, timed_out=True, wait=False):
         """Bridge a failed solve. Bad inputs, obstacles or expiry still stop at once."""
         self.served = True
         self.job.valid = False
         if self.fallback.command is None:
-            self.stop(reason)
+            self.stop(reason, wait)
             return
         begin = monotonic()
         try:
@@ -499,7 +558,7 @@ class ControllerNode(Node):
             out = self.fallback.step(begin, t, z, self.strategy, frenet, self.length, self.line,
                                      self.recovery_map, self.check_obstacles)
         except Exception as exc:
-            self.stop(f'{reason} ({exc})')
+            self.stop(f'{reason} ({exc})', wait=self.may_wait(exc))
             return
         cmd = self.command(out['speed'], out['steer'])
         self.sent.append((stamp(cmd), out['speed'], out['steer'], out['u']))
@@ -524,22 +583,26 @@ class ControllerNode(Node):
         except Exception as exc:
             self.get_logger().warn(f'MPCC preview unavailable: {exc}', throttle_duration_sec=5.)
 
-    def command(self, speed=0., steer=0.):
+    def command(self, speed=0., steer=0., wait=False):
         cmd = AckermannDriveStamped()
+        cmd.header.frame_id = OBSTACLE_WAIT if wait else ''
         cmd.header.stamp = self.get_clock().now().to_msg()
         cmd.drive.speed, cmd.drive.steering_angle = speed, steer
         self.drive.publish(cmd)
         return cmd
 
-    def stop(self, reason):
+    def stop(self, reason, wait=False):
+        """Command zero. wait: only a standing object is in the way, the inputs are fine."""
         self.job.valid = False
+        self.waiting = wait
+        self.hold.clear()
         self.need_reset = True
         self.fallback.clear()
         self.residuals.clear()
         self.sent.clear()
         self.plans.clear()
         self.pending_plan = None
-        cmd = self.command()
+        cmd = self.command(wait=wait)
         self.summary.stops[reason] += 1
         if self.pair.latest is not None and monotonic()-self.last_view >= 0.1:
             self.last_view = monotonic()
@@ -553,7 +616,7 @@ class ControllerNode(Node):
             self.pred.publish(path(cmd.header.stamp, []))
             self.show_prediction(cmd.header.stamp)
         data = dict(
-            status='stop', reason=reason, profile=self.p.profile, stamp_ns=stamp(cmd),
+            status='stop', reason=reason, waiting=wait, profile=self.p.profile, stamp_ns=stamp(cmd),
             speed=0., steer=0., state=self.strategy.state if self.strategy else None,
             violation=any(s in reason for s in ('infeasible', 'bounds', 'violation', 'footprint',
                                                  'obstacle in ')))

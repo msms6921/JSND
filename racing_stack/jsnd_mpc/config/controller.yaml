@@ -26,7 +26,7 @@ braking: 2.0         # m/s², reference envelope
 static_reaction_s: 0.15  # planner period (100 ms) + assumed transport/actuation reserve (50 ms)
 static_min_lookahead_m: 1.50  # retain near-field checks during braking
 speed_max: null      # no extra MPCC cap. A positive m/s limit applies to CAR and SIM.
-car_speed_max: 2.5   # m/s, CAR target speed only. Measured overshoot can still brake.
+car_speed_max: 1.2   # m/s, CAR target speed only. Measured overshoot can still brake.
 track_lateral_accel: 3.5  # m/s², closed racing line curvature budget
 car_launch_speed: 0.9     # m/s, CAR command while pulling away. At 0.5 the motor stalls and restarts.
 car_speed_lead: 0.35      # m/s, CAR command above measured speed while accelerating
@@ -58,4 +58,11 @@ rate_change: 0.045
 # weights above. Higher is smoother but cuts further off the line.
 car_steer_rate: 2.0
 car_rate_change: 0.4
+# An object appears on the avoidance path: slow down on the old path while the
+# planner looks for a new one, instead of stopping at once.
+blocked_hold_s: 3.0       # s, longest time on the old path
+blocked_gap: 1.00         # m, car centre to the near edge of the object when stopped
+blocked_decel: 0.6        # m/s², gentle. Assumed, the braking distance is not measured yet.
+blocked_width: 0.10       # m, free gap beside the car body, below this an object blocks the path
+resume_clear_s: 0.30      # s, the way must stay free this long before the car starts by itself
 terminal: 4.0

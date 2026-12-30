@@ -119,7 +119,7 @@ def build_node(track, cur_s, cur_d=0.0, cur_vs=3.0):
         path_hold_s=0.25, side_hysteresis_m=0.10,
         # _approach_dist -> _corner_exit_limit reads these. Absent, every test that
         # reached _plan died with AttributeError instead of testing anything.
-        pre_dist_kappa_max=0.30, pre_dist_corner_min_m=4.0,
+        pre_dist_kappa_max=0.30, pre_dist_corner_min_m=4.0, commit_side=False, max_path_kappa=0.0,
     ).items():
         setattr(node, key, value)
 
@@ -153,6 +153,8 @@ def build_node(track, cur_s, cur_d=0.0, cur_vs=3.0):
     # (_usable_cache). __new__ skips the __init__ that normally seeds them.
     node.latched_group = None
     node.latched_move_start = None
+    node.group_seen = None
+    node.seen_boxes = []
     node.last_good_origin_s = 0.0
     node.last_good_reach = 0.0
     node.debug_log_enabled = False
@@ -498,3 +500,99 @@ def test_approach_latch_survives_an_obstacle_id_change():
 
     assert node.latched_move_start == pytest.approx(move_start_on_first_sight), (
         "an id change re-latched the approach and restarted the manoeuvre")
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_side_is_kept_while_alongside(side):
+    """Passing a box, the free width on the other side must not turn the path around."""
+    sign = 1.0 if side == "left" else -1.0
+    track = make_track(curve=False)
+    # Much more room on the other side, so the preference alone would switch.
+    for w in track.wpnts:
+        w.d_left, w.d_right = (1.0, 2.0) if side == "left" else (2.0, 1.0)
+
+    def apex(commit, cur_s):
+        node = build_node(track, cur_s=cur_s, cur_d=0.6 * sign, cur_vs=1.2)
+        node.commit_side = commit
+        node.obstacles = [obstacle(1, 20.0, 0.1 * sign, size=0.3)]
+        dbg = {}
+        assert node._plan(dbg).wpnts
+        return dbg["side"].lower()
+
+    for cur_s in (19.6, 20.0, 20.6):
+        assert apex(True, cur_s) == side
+        if cur_s >= 20.0:
+            assert apex(False, cur_s) != side
+    # Still free to choose before the car is alongside.
+    assert apex(True, 16.0) != side
+
+
+def test_box_on_a_bucket_edge_keeps_its_key():
+    node = build_node(make_track(curve=False), cur_s=17.0, cur_vs=1.2)
+    node.commit_side = True
+    keys = set()
+    for s in (20.24, 20.26, 20.23, 20.27):
+        node.obstacles = [obstacle(1, s, -0.1, size=0.3)]
+        node._plan({})
+        keys.add(node.last_side_obs_id)
+    assert len(keys) == 1
+
+
+def test_return_starts_right_after_the_box():
+    ends = []
+    for cur_s in (20.6, 20.9):
+        node = build_node(make_track(curve=False), cur_s=cur_s, cur_d=-0.6, cur_vs=1.2)
+        node.commit_side = True
+        node.obstacles = [obstacle(1, 20.0, -0.1, size=0.3)]
+        path = node._plan({}).wpnts
+        ends.append(next(w.s_m for w in path if abs(w.d_m) < 0.02))
+    # The end stays in place instead of moving along with the car.
+    assert abs(ends[0] - ends[1]) < 0.25 and ends[0] < 22.4
+
+
+def test_path_the_car_cannot_steer_is_refused():
+    def plan(limit, cur_s):
+        node = build_node(make_track(curve=False), cur_s=cur_s, cur_vs=0.3)
+        node.commit_side, node.max_path_kappa = True, limit
+        node.obstacles = [obstacle(1, 20.0, -0.1, size=0.3)]
+        dbg = {}
+        return bool(node._plan(dbg).wpnts), dbg.get("reason")
+
+    assert plan(0.0, 19.4)[0]
+    assert plan(1.3, 19.4) == (False, "too_sharp")
+    assert plan(1.3, 17.5)[0]
+
+
+def test_box_does_not_shrink_while_passing():
+    """2026-12-30: the edge next to the car came 18 cm closer to the raceline alongside."""
+    node = build_node(make_track(curve=False), cur_s=17.5, cur_vs=1.2)
+    node.commit_side = True
+    for _ in range(10):
+        node.obstacles_cb(types.SimpleNamespace(obstacles=[obstacle(1, 20.0, -0.17, size=0.40)]))
+    for _ in range(20):
+        node.obstacles_cb(types.SimpleNamespace(obstacles=[obstacle(1, 20.0, -0.10, size=0.20)]))
+    assert node.obstacles[0].d_right == pytest.approx(-0.37, abs=0.01)
+    # One bad frame does not widen it.
+    node.obstacles_cb(types.SimpleNamespace(obstacles=[obstacle(1, 20.0, -0.17, size=0.90)]))
+    assert node.obstacles[0].d_right > -0.45
+    # Out of view for longer than the memory: measured afresh.
+    node._clock.t += 5.0
+    node.obstacles_cb(types.SimpleNamespace(obstacles=[obstacle(2, 20.0, -0.10, size=0.20)]))
+    assert node.obstacles[0].d_right == pytest.approx(-0.20, abs=0.01)
+
+
+@pytest.mark.parametrize("opening, fits", [(0.70, True), (0.45, False)])
+def test_path_goes_through_the_middle_of_two_boxes(opening, fits):
+    node = build_node(make_track(curve=False), cur_s=17.0, cur_vs=1.2)
+    node.commit_side = True
+    near, far = obstacle(1, 20.0, 0.10, size=0.3), obstacle(2, 20.0, -0.05 - opening - 0.15, size=0.3)
+    node.gb_d_left = np.full_like(node.gb_d_left, 0.4)     # only the right side is open
+    node.evasion_distance = 0.42
+    node.obstacles = [near, far]
+    dbg = {}
+    path = node._plan(dbg).wpnts
+    if not fits:
+        assert not path
+        return
+    at_box = min(path, key=lambda w: abs(w.s_m - 20.0))
+    assert at_box.d_m == pytest.approx(-0.05 - opening / 2, abs=0.02)
