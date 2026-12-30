@@ -329,9 +329,13 @@ def test_hardware_uses_continuous_servo_and_bounded_speed():
     assert .5 < out['speed'] <= z[3] + ctrl.cfg['accel_max']*ctrl.times[0]
     assert out['steer'] == pytest.approx(ctrl.times[0]*out['u'][1])
     # The CAR cap limits the target. Measured overshoot must brake, not fault.
+    assert out['reference'][:, 3].max() <= ctrl.cfg['car_speed_max']+1e-8
+    ctrl.reset()
+    z[3] = ctrl.cfg['car_speed_max']
+    out = ctrl.run(z, straight())
     assert out['reference'][:, 3].max() == pytest.approx(ctrl.cfg['car_speed_max'])
     ctrl.reset()
-    z[3] = 1.7
+    z[3] = ctrl.cfg['car_speed_max']+.2
     assert 0. < ctrl.run(z, straight())['speed'] <= ctrl.cfg['car_speed_max']
 
 
