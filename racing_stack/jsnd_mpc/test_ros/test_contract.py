@@ -24,7 +24,7 @@ def fake_node():
     node = object.__new__(ControllerNode)
     node.sim = True
     node.p = load_vehicle()
-    node.c = {'odom_age': .1, 'strategy_age': .2, 'speed_max': 2., 'path_update_tolerance_m': .30}
+    node.c = {'odom_age': .1, 'strategy_age': .2, 'speed_max': 2., 'recovery_exit': .1}
     node.get_clock = lambda: Obj(now=lambda: Time(seconds=5))
     node.get_logger = Mock()
     node.last_reason = None
@@ -33,8 +33,7 @@ def fake_node():
     node.drive, node.info, node.pred, node.plan = Mock(), Mock(), Mock(), Mock()
     node.markers = Mock()
     node.markers.get_subscription_count.return_value = 1
-    node.pair = Obj(latest=None, clear=Mock(), check=Mock(), steering_forecast=Mock(return_value=None),
-                    fixed_forecast=Mock(return_value=None))
+    node.pair = Obj(latest=None, clear=Mock())
     node.obstacles = {}
     node.summary = DriveSummary()
     node.mux = None
@@ -98,7 +97,7 @@ def test_reentry_vetoes_stale_snapshot_before_publish(guard):
         node.strategy = Obj(header=node.strategy.header, state='GB_TRACK')
         ref = np.zeros((2, 5))
         ref[:, 3] = .5
-        ref[1, 1] = .31
+        ref[1, 1] = .3
         node.control.ref = Obj(build=Mock(return_value=ref), recovering=True,
                                spatial=np.column_stack([ref, [0., .1]]))
         reason = 'recovery path changed'
@@ -183,6 +182,7 @@ def moving_node():
     node.recovery_map = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
     node.ready, node.body, node._context = Mock(), Mock(), Mock()
     node.pair.check = Mock()
+    node.pair.ahead = lambda t, z: z[None]   # no steering delay
     node.need_reset = False
     node.now = 5_000_000_000
     node.get_clock = lambda: Obj(now=lambda: Time(nanoseconds=node.now))
@@ -239,143 +239,6 @@ def test_mux_confirmed_history_bridges_one_failure_only(moving_node):
     assert not node.plans and node.pending_plan is None
 
 
-@pytest.fixture
-def deadline_node(moving_node, monkeypatch):
-    node = moving_node
-    clock = [100.]
-    for module in ('node', 'safety', 'control'):
-        monkeypatch.setattr(f'jsnd_mpc.{module}.monotonic', lambda: clock[0])
-    node.job = Deadline(.020, .004)
-    return node, clock
-
-
-@pytest.mark.parametrize('trigger', ['publish deadline', 'solver timeout'])
-def test_deadline_uses_confirmed_history_for_one_tick(deadline_node, trigger):
-    node, clock = deadline_node
-    solver = node.control.line_solver
-    node.control.line_solver = Obj(solve=Mock(wraps=solver.solve), assess=Mock(wraps=solver.assess))
-    if trigger == 'solver timeout':
-        node.control.line_solver.solve.side_effect = RuntimeError(trigger)
-    node.next_cycle()
-    start = node.job.start
-    count = node.drive.publish.call_count
-    if trigger == 'publish deadline':
-        check = node.check
-
-        def overrun(*args):
-            clock[0] = max(clock[0], start+.0205)
-            return check(*args)
-
-        node.check = overrun
-    else:
-        clock[0] = start+.0205
-    node.poll()
-    assert node.drive.publish.call_count == count
-    assert node.job.retried and node.job.start == start
-    assert node.control.line_solver.solve.call_count == 1
-    assert node.control.line_solver.assess.call_count > 0
-    node.poll()
-    info = json.loads(node.info.publish.call_args.args[0].data)
-    assert info['status'] == 'fallback' and info['reason'] == trigger, info
-    assert 0. < info['speed'] < min(node.mux.drive.speed, node.pair.latest[1][3])
-    assert info['u'][0] <= 0.
-    assert not node.plans and node.pending_plan is None
-
-    node.next_cycle()
-    clock[0] = node.job.start+.0205
-    node.poll()
-    assert node.drive.publish.call_args.args[0].drive.speed == 0.
-
-
-@pytest.mark.parametrize('change', ['mux', 'hard deadline', 'obstacle', 'stop waypoint'])
-def test_deadline_fallback_honors_publication_guards(deadline_node, change):
-    node, clock = deadline_node
-    node.next_cycle()
-    clock[0] = node.job.start+.0205
-    node.poll()
-    assert node.job.fallback_retry
-    assert node.job.future.result()['fallback_age_ns'] is not None
-    if change == 'mux':
-        node.mux.drive.speed = 0.
-    elif change == 'hard deadline':
-        clock[0] = node.job.start+.0241
-    elif change == 'obstacle':
-        obs = Obj(x_m=.2, y_m=0., size=.3, is_visible=True, vs=0.)
-        node.obstacles['static'] = Obj(header=node.strategy.header, obstacles=[obs])
-    else:
-        node.strategy = node.new_strategy(0.)
-    node.poll()
-    assert node.drive.publish.call_args.args[0].drive.speed == 0.
-    assert node.last_reason
-
-
-@pytest.mark.parametrize('blocked', [False, True])
-def test_car_steering_compensation_checks_queued_motion(moving_node, blocked):
-    from jsnd_mpc.hardware import HardwareState
-
-    node = moving_node
-    steering = HardwareState(node.p, dict(steering_angle_to_servo_gain=-.99,
-                                         steering_angle_to_servo_offset=.487), .1)
-    tick = node.now+25_000_000
-    for ms in range(-90, 1, 15):
-        steering.add('servo', Obj(data=.487), tick+ms*1_000_000)
-    node.c['steering_response_delay_s'] = .070
-    node.pair.steering_forecast = Mock(wraps=steering.steering_forecast)
-    # This cell is behind the shifted first solver pose, inside the measured footprint.
-    node.recovery_map.blocked[40, 33] = blocked
-    node.next_cycle()
-    node.poll()
-    info = json.loads(node.info.publish.call_args.args[0].data)
-    node.pair.steering_forecast.assert_called_once()
-    if blocked:
-        assert info['status'] == 'stop'
-        assert 'occupied or unknown map cell' in info['reason']
-    else:
-        assert info['status'] == 'feasible', info
-        assert info['steering_delay_ms'] == pytest.approx(70.)
-        assert info['model_start_ns'] == tick+70_000_000
-        result = node.residuals.add.call_args.args[2]
-        assert result['states'][0, 0] > .06
-        assert result['checked_states'][0, :3] == pytest.approx(node.pair.latest[1][:3])
-        assert info['steer'] == pytest.approx(result['steering_forecast'].command(info['steer_target']))
-
-
-@pytest.mark.parametrize('blocked', [False, True])
-@pytest.mark.parametrize('native_reentry', [False, True])
-def test_boundary_reentry_command_still_checks_live_obstacles(moving_node, blocked, native_reentry):
-    node = moving_node
-    offset = .35
-    tick = node.now + 25_000_000
-    node.now = tick
-    node.strategy = node.new_strategy()
-    for waypoint in node.strategy.local_wpnts:
-        waypoint.d_left = waypoint.d_right = .50
-    node.pair.latest = tick, np.array([0., offset, 0., .8, 0., 0., 0.])
-    node.mux = node.drive.publish.call_args.args[0]
-    if native_reentry:
-        solver = node.control.solver
-        node.control.solver = Obj(
-            solve=Mock(side_effect=RuntimeError('initial track boundary violation')),
-            reenter_boundary=solver.reenter_boundary)
-    node.tick()
-    result = node.job.future.result()
-    assert result['at_edge']
-    assert result['boundary_reentry'] == native_reentry
-    if blocked:
-        obs = Obj(x_m=.2, y_m=offset, size=.3, is_visible=True, vs=0.)
-        node.obstacles['static'] = Obj(header=node.strategy.header, obstacles=[obs])
-    node.poll()
-    info = json.loads(node.info.publish.call_args.args[0].data)
-    if blocked:
-        assert info['status'] == 'stop'
-        assert 'obstacle in' in info['reason']
-    else:
-        assert info['status'] == ('boundary_reentry' if native_reentry else 'feasible')
-        speed_limit = .8 if native_reentry else node.c['edge_speed']
-        assert 0. < info['speed'] <= speed_limit
-        assert info['steer'] < 0.
-
-
 @pytest.mark.parametrize('change', ['mux', 'obstacle', 'late', 'stale_plan'])
 def test_fallback_revalidated_at_publication(moving_node, change):
     node = moving_node
@@ -421,35 +284,16 @@ def test_retry_uses_new_strategy_and_original_deadline(moving_node, change):
         assert node.summary.take()['replanned_for'].total() == 1
 
 
-@pytest.mark.parametrize('shift, accepted', [(.30, True), (.31, False)])
-def test_updated_path_respects_configured_tolerance(moving_node, shift, accepted):
-    node = moving_node
-    node.next_cycle()
-    expected_speed = node.job.future.result()['speed']
-    node.now += 1_000_000
-    node.strategy = node.new_strategy()
-    for waypoint in node.strategy.local_wpnts:
-        waypoint.y_m = shift
-    node.poll()
-    speed = node.drive.publish.call_args.args[0].drive.speed
-    if accepted:
-        assert node.last_reason is None
-        assert speed == pytest.approx(expected_speed)
-    else:
-        assert speed == 0.
-        assert node.last_reason == 'strategy path changed during solve'
-
-
 def test_car_ramp_uses_last_confirmed_speed():
     node = fake_node()
     node.sim = False
     node.need_reset = False
     node.pair.latest = (5_000_000_000, np.zeros(7))
-    node.strategy = Obj(state='GB_TRACK')
+    node.pair.ahead = lambda t, z: z[None]
     node.check = Mock(return_value=None)
     node.recovery_map = object()
     node.pool = Mock()
-    node.control = Obj(last=np.zeros(2), speed_target=.30, times=[.025], run=Mock())
+    node.control = Obj(last=np.zeros(2), speed_target=.30, run=Mock())
     node.mux = node.command(.26, 0.)
     node.sent.append((5_000_000_000, .26, 0., np.array([2., 0.])))
     node.tick()

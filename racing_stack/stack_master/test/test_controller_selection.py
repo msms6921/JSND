@@ -148,8 +148,7 @@ def test_sim_exclusive(expand, args, mpc):
     run(sim='true', **args)
     assert ('/mpc_controller' in nodes) is mpc
     assert ('/controller_manager' in nodes) is not mpc
-    assert nodes['/bridge']['publish_servo_feedback'] is mpc
-    assert nodes['/simple_mux']['game_controller_mapping'] is True
+    assert nodes['/bridge']['publish_mpc_state'] is mpc
     assert nodes['/simple_mux']['out_topic'] == '/vesc/ackermann_cmd'
     assert nodes['/simple_mux']['in_topic'] == '/vesc/high_level/ackermann_cmd'
     assert nodes['/static_avoidance_planner']['evasion_distance'] == (.42 if mpc else .35)

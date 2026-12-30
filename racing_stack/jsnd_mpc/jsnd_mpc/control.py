@@ -1,5 +1,4 @@
 """ROS-independent control cycle and platform command adapters."""
-from copy import copy
 from math import cos, hypot, isfinite, sin
 from pathlib import Path
 from time import monotonic
@@ -12,9 +11,6 @@ from .reference import Reference
 from .vehicle import load_vehicle, vesc_forward_limit
 
 
-STEERING_RESPONSE = ('steering_response_delay_s', 'steering_response_gain',
-                     'steering_response_yaw_bias_radps', 'steering_response_min_mps',
-                     'steering_response_max_mps')
 # Return from the track edge: extra corridor for the predicted overshoot, how
 # deep the margin may be violated, and where the regular corridor resumes [m].
 EDGE_ROOM, EDGE_MAX, EDGE_HOLD, EDGE_END = .10, .25, 1., 2.
@@ -28,12 +24,10 @@ def settings(vehicle, directory=None):
     # Keep a finite physical bound for acados even without a user speed cap.
     if isinstance(c, dict) and c.get('speed_max') is None:
         c['speed_max'] = vehicle.v_max
-    if isinstance(c, dict):
-        c.setdefault('path_update_tolerance_m', c.get('recovery_exit', .10))
     if not isinstance(c, dict) or any(type(v) not in (float, int) or not isfinite(v)
                                      for v in c.values()):
         raise ValueError('controller settings must be finite numbers')
-    if (any(v <= 0 for k, v in c.items() if k != 'accel_min' and k not in STEERING_RESPONSE)
+    if (any(v <= 0 for k, v in c.items() if k != 'accel_min')
             or c['accel_min'] >= 0 or not 10 <= c['hz'] <= 100
             or not 0.005 <= c['dt'] <= 0.2 or not 0.0001 <= c['max_step'] <= 0.005
             or type(c['horizon']) is not int or not 2 <= c['horizon'] <= 60
@@ -44,12 +38,6 @@ def settings(vehicle, directory=None):
             or c['steer_delay'] > .2 or c['car_launch_speed'] > 1.5 or c['car_speed_lead'] > .5
             or max(c['strategy_age'], c['odom_age']) > 0.5):
         raise ValueError('invalid MPCC settings or timeout exceeds control period')
-    delay, gain, bias, low, high = (c.get(k, default) for k, default in
-                                   zip(STEERING_RESPONSE, (0., 1., 0., .75, 1.50)))
-    if not (0. <= delay <= .20 and .5 <= gain <= 2. and abs(bias) <= .25
-            and 0. <= low < high):
-        raise ValueError('invalid CAR steering response settings')
-    c.update(zip(STEERING_RESPONSE, (delay, gain, bias, low, high)))
     for key, cap in [('speed_max', vehicle.v_max), ('steer_max', vehicle.steer_max),
                      ('rate_max', vehicle.rate_max), ('accel_max', vehicle.a_max)]:
         c[key] = min(c[key], cap)
@@ -93,12 +81,10 @@ def reachable_steer(measured, target, tick, limit, ticks=1):
 
 
 class Control:
-    def __init__(self, vehicle, config_dir=None, stack_config=None, *, speed_cap=None,
-                 hardware=False, ackermann_targets=False):
+    def __init__(self, vehicle, config_dir=None, stack_config=None, *, speed_cap=None, hardware=False):
         self.p = vehicle
-        self.hardware = hardware
         c = self.cfg = settings(vehicle, config_dir)
-        self.ackermann_targets = hardware or ackermann_targets
+        self.hardware = hardware
         stack = Path(stack_config or Path(__file__).resolve().parents[2] / 'stack_master/config')
         if hardware:
             if vehicle.profile != 'jsnd_car' or speed_cap is not None:
@@ -175,16 +161,6 @@ class Control:
             speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, cap)))
             steer = float(np.clip(z[6]+h*u[1], -limit, limit))
             return speed, steer, steer
-        if self.ackermann_targets:
-            h = self.times[0]
-            base = z[3] if speed_target is None else speed_target
-            if u[0] <= 0.:
-                base = min(base, z[3])
-            step = h*u[0]
-            ceiling = max(c['track_speed_lead'], z[3]+.10+step)
-            speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, cap)))
-            steer = float(np.clip(z[6]+h*u[1], -limit, limit))
-            return speed, steer, steer
         limit = min(self.gym.steer_max, limit)
         speed, target = gym_command(z, u, self.times[0], cap, limit, self.gym, accumulated=steer_target)
         ticks = c['overtake_steer_ticks'] if overtaking else 1
@@ -244,24 +220,18 @@ class Control:
         self.mode = None
         self.curvature = 0.
 
-    def _assess_history(self, solver, z, history, grid, deadline, advance_ns):
+    def _assess_history(self, solver, z, history, grid, deadline):
         """Compare shifted controls under the current model, speed envelope and map."""
         c = self.cfg
         edges = np.r_[0., self.times.cumsum()]
         best = None
-        for age_ns, controls, *advance in history:
+        for age_ns, controls in history:
             if not 0 < age_ns <= min(.1, c['odom_age'])*1e9:
-                continue
-            source_advance = advance[0] if advance else None
-            if (source_advance is None) != (advance_ns is None):
-                continue
-            shift_ns = age_ns+(advance_ns or 0)-(source_advance or 0)
-            if not 0 < shift_ns <= min(.1, c['odom_age'])*1e9:
                 continue
             # Integrate the old piecewise constant inputs on the nonuniform
             # grid. The uncovered tail has zero demand, never a held command.
             integral = np.vstack((np.zeros(2), (controls*self.times[:, None]).cumsum(axis=0)))
-            shifted = np.column_stack([np.interp(edges + shift_ns*1e-9, edges, col)
+            shifted = np.column_stack([np.interp(edges + age_ns*1e-9, edges, col)
                                        for col in integral.T])
             request = np.zeros((len(self.times), 3))
             request[:, :2] = np.diff(shifted, axis=0)/self.times[:, None]
@@ -281,57 +251,8 @@ class Control:
                 best = plan, age_ns
         return best
 
-    def _reenter_boundary(self, solver, z, grid, deadline, corridor):
-        c = self.cfg
-        for lookahead in (.55, .85):
-            remaining = deadline-monotonic()
-            if remaining <= 0:
-                raise TimeoutError('solver timeout')
-            try:
-                plan = solver.reenter_boundary(z, corridor, self.last,
-                                               lookahead, c['recovery_speed'], remaining)
-                grid.check(plan[1], self.body_length, self.body_width)
-                if self.ref.recovering:
-                    self.ref.check_reentry(plan[1], self.p.wheelbase)
-                return plan
-            except ValueError:
-                continue
-        return None
-
-    def build_reference(self, strategy, z, frenet, track_length, track, forecast):
-        """Retain the measured-state path and stop checks before projecting ahead."""
-        measured = self.ref.build(strategy, z, self.times, self.target_max,
-                                  frenet, track_length, track)
-        if (not self.hardware or forecast is None or
-                (strategy.state != 'GB_TRACK' and not forecast.fixed) or self.ref.recovering):
-            return measured, measured, None
-        prefix = forecast.states
-        arc = np.r_[0., np.linalg.norm(np.diff(prefix[:, :2], axis=0), axis=1).cumsum()]
-        spatial = self.ref.spatial
-        if arc[-1] >= spatial[-1, 5]:
-            return measured, measured, None
-        path = np.column_stack([np.interp(arc, spatial[:, 5], spatial[:, j])
-                                for j in (0, 1, 2, 6, 7)])
-        sine, cosine = np.sin(path[:, 2]), np.cos(path[:, 2])
-        lateral = (prefix[:, 1]-path[:, 1])*cosine-(prefix[:, 0]-path[:, 0])*sine
-        angle = prefix[:, 2]-path[:, 2]
-        margin = self.cfg['margin']
-        half_body = ((self.body_width/2+margin)*np.abs(np.cos(angle))
-                     + (self.body_length/2+margin)*np.abs(np.sin(angle)))
-        if np.any(np.minimum(path[:, 3]-lateral, path[:, 4]+lateral) < half_body):
-            return measured, measured, None
-        projected = copy(self.ref)
-        try:
-            reference = projected.build(strategy, prefix[-1], self.times, self.target_max,
-                                        frenet, track_length, track)
-        except ValueError:
-            return measured, measured, None
-        if projected.recovering:
-            return measured, measured, None
-        self.ref = projected
-        return reference, measured, forecast
-
     def run(self, z, strategy, *args, **kwargs):
+        """Solve once. If the margin made it infeasible, relax the next solves."""
         try:
             result = self._run(z, strategy, *args, **kwargs)
         except (RuntimeError, ValueError) as exc:
@@ -344,7 +265,7 @@ class Control:
         return result
 
     def _run(self, z, strategy, frenet=None, track_length=None, recovery_map=None, track=None,
-             history=(), deadline=None, forecast=None, *, fallback_only=False):
+             history=(), deadline=None, lead=None):
         start = monotonic()
         c = self.cfg
         if deadline is None:
@@ -353,14 +274,10 @@ class Control:
             if hypot(z[3], z[4]) > .025 or abs(z[6]) > .025:
                 raise ValueError('braking before recovery retry')
             self.wait_for_stop = False
-        measured = z
-        _, measured_ref, forecast = self.build_reference(strategy, z, frenet, track_length, track,
-                                                          forecast if recovery_map is not None else None)
-        advance_ns = None
-        if forecast is not None:
-            recovery_map.check(forecast.states, self.body_length, self.body_width)
-            z = forecast.states[-1]
-            advance_ns = round(forecast.intervals.sum()*1e9)
+        if lead is not None and recovery_map is not None:
+            # Motion that earlier commands already fixed, from the measured pose.
+            recovery_map.check(lead, self.body_length, self.body_width)
+        self.ref.build(strategy, z, self.times, self.target_max, frenet, track_length, track)
         recovering = self.ref.recovering
         overtaking = strategy.state == 'OVERTAKE' and not recovering
         solver = self.overtake_solver if overtaking else self.solver
@@ -382,14 +299,10 @@ class Control:
         clear = 0. if corridor is not None else 2*c['margin']
         path = self.ref.spatial
         kappa = np.interp(0., path[:, 5], path[:, 4])
-        mode = strategy.state, recovering, forecast is not None
-        mode_changed = self.mode != mode
-        if fallback_only and (strategy.state != 'GB_TRACK' or recovering or mode_changed
-                              or z[3] <= 0 or recovery_map is None):
-            raise ValueError('deadline fallback requires established track following')
+        mode_changed = self.mode != (strategy.state, recovering)
         if mode_changed:
             self.steer_target = None
-        if not fallback_only and (mode_changed or abs(kappa-self.curvature) > .6):
+        if mode_changed or abs(kappa-self.curvature) > .6:
             # Start from a dynamically reachable speed and a curvature-based
             # steering guess. A straight seed cuts across corners at high speed.
             self.warm.fill(0.)
@@ -406,69 +319,44 @@ class Control:
                 rate = np.clip((target-steer)/h, -c['rate_max'], c['rate_max'])
                 self.warm[3*i+1] = rate
                 steer += h*rate
-            self.mode = mode
+            self.mode = (strategy.state, recovering)
         self.curvature = kappa
         begin = monotonic()
         budget = deadline-begin
         if budget <= 0:
             raise RuntimeError('reference timeout')
         fallback_age_ns = None
-        boundary_reentry = False
-        if fallback_only:
-            best = self._assess_history(solver, z, history, recovery_map, deadline, advance_ns)
+        try:
+            plan = solver.solve(z, self.ref.spatial, self.last, self.warm, budget)
+        except RuntimeError as exc:
+            # Only a QP failure is eligible. Never mask deadlines, bounds,
+            # bad sensor inputs, geometry failures or a stopped vehicle.
+            if (not str(exc).startswith('acados SQP_RTI status 4 pass ') or
+                    not history or mode_changed or recovery_map is None or z[3] <= 0):
+                raise
+            best = self._assess_history(solver, z, history, recovery_map, begin+budget)
             if best is None:
-                raise ValueError('no feasible deadline fallback')
+                raise
             plan, fallback_age_ns = best
-        else:
-            try:
-                plan = solver.solve(z, self.ref.spatial, self.last, self.warm, budget)
-            except RuntimeError as exc:
-                if recovery_map is None:
-                    raise
-                if corridor is not None and str(exc) in (
-                        'initial track boundary violation', 'predicted track boundary violation'):
-                    plan = self._reenter_boundary(solver, z, recovery_map, deadline, corridor)
-                    if plan is None:
-                        raise
-                    boundary_reentry = True
-                elif (str(exc).startswith('acados SQP_RTI status 4 pass ') and
-                      history and not mode_changed and z[3] > 0):
-                    best = self._assess_history(solver, z, history, recovery_map, deadline, advance_ns)
-                    if best is None:
-                        raise
-                    plan, fallback_age_ns = best
-                else:
-                    raise
         inputs, states, cost, peak, arc, ref, margin, passes = plan
         elapsed = monotonic()-begin
         if not (np.isfinite(states).all() and np.isfinite(inputs).all() and
                 isfinite(cost) and peak <= 1.000001):
             raise RuntimeError('invalid or infeasible solution')
         end_error = None
-        checked_states = states
-        intervals = self.times
-        if forecast is not None:
-            checked_states = np.vstack((forecast.states[:-1], states))
-            intervals = np.r_[forecast.intervals, self.times]
         if recovery_map is not None:
-            recovery_map.check(checked_states, self.body_length+clear, self.body_width+clear)
+            recovery_map.check(states, self.body_length+clear, self.body_width+clear)
         elif corridor is not None:
             raise ValueError('missing map at track edge')
-        if corridor is not None and slack < 0. and self.side_slack(states[-1], corridor, arc[-1]).min() <= slack:
+        if slack < 0. and self.side_slack(states[-1], corridor, arc[-1]).min() <= slack:
             raise RuntimeError('prediction not returning from track edge')
         if recovering:
             end_error = self.ref.check_reentry(states, self.p.wheelbase)
         first = inputs[:2].copy()
-        speed_cap = min(ref[0, 3], measured_ref[0, 3]) if forecast is not None else ref[0, 3]
-        if boundary_reentry:
-            next_speed = z[3]+self.times[0]*min(0., first[0])
-            speed_cap = min(speed_cap, max(c['recovery_speed'], next_speed))
         speed, steer, self.steer_target = self.issue(
-            z, first, speed_cap, recovering, overtaking, self.speed_target, self.steer_target)
-        if self.ackermann_targets:
+            z, first, ref[0, 3], recovering, overtaking, self.speed_target, self.steer_target)
+        if self.hardware:
             self.speed_target = speed
-        if forecast is not None:
-            steer = forecast.command(steer)
         if monotonic() >= deadline:
             raise RuntimeError('cycle timeout')
         self.last = first.copy()  # pending residuals and mux history retain the issued input
@@ -480,14 +368,10 @@ class Control:
         warm = self.warm.reshape(-1, 3)
         warm[:-1] += np.diff(warm, axis=0)*(self.times[0]/self.times[:-1, None])
         return dict(speed=speed, steer=steer, steer_target=self.steer_target,
-                    fallback_age_ns=fallback_age_ns, boundary_reentry=boundary_reentry,
-                    edge_slack_m=slack, at_edge=corridor is not None,
+                    fallback_age_ns=fallback_age_ns, edge_slack_m=slack, at_edge=corridor is not None,
                     u=first, inputs=inputs.reshape(-1, 2),
                     recovering=recovering, offset_m=self.ref.offset, recovery_end_m=end_error,
-                    states=states, reference=ref, measured_reference=measured_ref[0],
-                    checked_states=checked_states, checked_intervals=intervals,
-                    steering_forecast=forecast, model_advance_ns=advance_ns,
-                    solve_ms=elapsed*1000, cost=cost,
+                    states=states, reference=ref, solve_ms=elapsed*1000, cost=cost,
                     circle_ratio=peak, accepted=passes, progress=arc, progress_rate=rates,
                     min_margin_m=margin+c['margin'],
-                    margin=self.ref.clearance(measured, self.p.length, self.p.width))
+                    margin=self.ref.clearance(z, self.p.length, self.p.width))

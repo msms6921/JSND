@@ -45,11 +45,10 @@ class Fallback:
         self.plan = self.command = None
         self.failed_at = self.soft_at = None
 
-    def accept(self, t, result, overtaking, strategy_state=None):
+    def accept(self, t, result, overtaking):
         """Remember a published solution. t is its state stamp in ns."""
         self.plan = dict(t=t, states=result['states'], inputs=result['inputs'],
                          reference=result['reference'])
-        self.strategy_state = strategy_state
         self.recovering, self.overtaking = result['recovering'], overtaking
         self.command = result['speed'], result['steer_target'], result['u']
         self.failed_at = self.soft_at = None

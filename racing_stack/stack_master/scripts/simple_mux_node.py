@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import rclpy
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Joy, LaserScan
@@ -19,7 +18,6 @@ class SimpleMuxNode(Node):
         self.declare_parameter('out_topic',                      'low_level/ackermann_cmd_mux/output')
         self.declare_parameter('in_topic',                       'high_level/ackermann_cmd')
         self.declare_parameter('joy_topic',                      '/joy')
-        self.declare_parameter('game_controller_mapping',        False)
         self.declare_parameter('keyboard_joy_topic',             '/joy_keyboard')
         self.declare_parameter('ego_control_topic',              '/ego/use_keyboard')
         self.declare_parameter('scan_topic',                     '/scan')
@@ -49,10 +47,6 @@ class SimpleMuxNode(Node):
         self.declare_parameter('hardware_mpcc', False)
         self.hardware_mpcc = p('hardware_mpcc')
         self.sim = p('sim')
-        # SDL layout applies to physical pads only.
-        self.declare_parameter("game_controller_mapping", False)
-        self.joy_steer_axis, self.joy_lb, self.joy_rb = (
-            (2, 9, 10) if p('game_controller_mapping') else (3, 4, 5))
         if self.hardware_mpcc:
             from jsnd_mpc.safety import OBSTACLE_WAIT
             from jsnd_mpc.vehicle import vesc_forward_limit
@@ -213,12 +207,12 @@ class SimpleMuxNode(Node):
             if self.current_host is not None:
                 self.current_host = 'idle'
         self.pad = msg
-        valid = (self._is_fresh(msg) and len(msg.buttons) > self.joy_rb and len(msg.axes) >= 4
+        valid = (self._is_fresh(msg) and len(msg.buttons) >= 6 and len(msg.axes) >= 4
                  and all(abs(a) <= 1. for a in msg.axes[:4])
                  and not all(a == 1. for a in msg.axes[:4]))
-        manual = valid and bool(msg.buttons[self.joy_lb])
-        auto = valid and bool(msg.buttons[self.joy_rb])
-        neutral = valid and max(abs(msg.axes[1]), abs(msg.axes[self.joy_steer_axis])) <= .05
+        manual = valid and bool(msg.buttons[4])
+        auto = valid and bool(msg.buttons[5])
+        neutral = valid and max(abs(msg.axes[1]), abs(msg.axes[3])) <= .05
         pressed = self.released and manual != auto
         self.released = valid and not manual and not auto
         if (not valid or (manual and auto)
@@ -236,15 +230,13 @@ class SimpleMuxNode(Node):
             drive = AckermannDriveStamped()
             drive.header = msg.header
             drive.drive.speed = 0. if neutral else msg.axes[1] * min(1., self.max_speed)
-            drive.drive.steering_angle = 0. if neutral else msg.axes[self.joy_steer_axis] * self.max_steer
+            drive.drive.steering_angle = 0. if neutral else msg.axes[3] * self.max_steer
             self.human_drive = drive
 
     def _handle_joy(self, msg, src='joy'):
         # In SIM the physical RB button is an on/off toggle. Hardware MPCC uses _hardware_pad.
-        steer_axis, lb, rb = ((self.joy_steer_axis, self.joy_lb, self.joy_rb)
-                              if src == 'joy' else (3, 4, 5))
-        human = len(msg.buttons) > lb and bool(msg.buttons[lb])
-        auto = len(msg.buttons) > rb and bool(msg.buttons[rb])
+        human = bool(msg.buttons[4]) if len(msg.buttons) > 4 else False
+        auto  = bool(msg.buttons[5]) if len(msg.buttons) > 5 else False
         prev_human, prev_auto = self._prev_buttons.get(src, (False, False))
         self._prev_buttons[src] = (human, auto)
 
@@ -266,8 +258,7 @@ class SimpleMuxNode(Node):
         if self.current_host == 'humandrive':
             drive = AckermannDriveStamped()
             drive.header.stamp = self.get_clock().now().to_msg()
-            drive.drive.steering_angle = (msg.axes[steer_axis] * self.max_steer
-                                          if len(msg.axes) > steer_axis else 0.0)
+            drive.drive.steering_angle = msg.axes[3] * self.max_steer if len(msg.axes) > 3 else 0.0
             drive.drive.speed          = msg.axes[1] * self.max_speed  if len(msg.axes) > 1 else 0.0
             self.human_drive = drive
 
@@ -277,11 +268,11 @@ def main(args=None):
     node = SimpleMuxNode()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
+    except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':

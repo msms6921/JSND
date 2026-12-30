@@ -4,8 +4,7 @@
   <arg name="sim"            default="false"      description="Use simulator (true) or real hardware (false)"/>
   <!-- Also covers standalone low_level, localization and mapping. -->
   <include file="$(find-pkg-share stack_master)/launch/stack_environment.launch.py"/>
-  <arg name="publish_mpc_state" default="false" description="Enable simulated steering feedback for MPCC"/>
-  <arg name="game_controller_mapping" default="false"/>
+  <arg name="publish_mpc_state" default="false" description="Publish the SIM-only body state for MPCC"/>
   <arg name="map"            default=""           description="Map name (required for sim, and for virtual:=true)"/>
   <let name="config_dir" value="$(find-pkg-share stack_master)/config/SIM" if="$(var sim)"/>
   <let name="config_dir" value="$(find-pkg-share stack_master)/config/CAR" unless="$(var sim)"/>
@@ -92,7 +91,6 @@
       <arg name="ego_scan_out"  value="$(var gym_scan_out)"/>
       <arg name="virtual" value="$(var virtual)"/>
       <arg name="publish_mpc_state" value="$(var publish_mpc_state)"/>
-      <arg name="vehicle_config" value="$(var vehicle_config)"/>
     </include>
   </group>
 
@@ -126,7 +124,6 @@
     <param name="in_topic"      value="/vesc/high_level/ackermann_cmd"/>
     <param name="out_topic"     value="/vesc/ackermann_cmd"/>
     <param name="joy_topic"     value="$(var joy_topic)"/>
-    <param name="game_controller_mapping" value="$(var game_controller_mapping)" type="bool"/>
     <param name="joy_max_speed" value="$(var joy_max_speed)" type="float"/>
     <param name="hardware_mpcc" value="$(var hardware_mpcc)" type="bool"/>
     <param name="mpcc_vehicle_config" value="$(var vehicle_config)" type="str"/>

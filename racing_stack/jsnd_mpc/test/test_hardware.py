@@ -6,7 +6,6 @@ import pytest
 
 from jsnd_mpc.control import Control
 from jsnd_mpc.hardware import HardwareState
-from jsnd_mpc.control import settings
 from jsnd_mpc.vehicle import load_vehicle
 
 CAR = load_vehicle('jsnd_car')
@@ -72,53 +71,6 @@ def test_car_invalid_input():
         if key != 'odom':
             with pytest.raises(ValueError):
                 state().add(key, msg, NOW)
-
-
-def test_virtual_odom_and_servo_use_the_same_estimator():
-    vehicle = load_vehicle('sim')
-    value = HardwareState(vehicle, dict(steering_angle_to_servo_gain=-1.2,
-                                        steering_angle_to_servo_offset=.5), .1,
-                          auxiliary_channels=(), pose_to_cg=0.)
-    data = samples()
-    data['servo'].data = .38
-    for channel in ('scan', 'servo', 'odom'):
-        value.add(channel, data[channel], NOW)
-    value.check(NOW)
-    assert value.latest[1] == pytest.approx([1., 2., 0., .2, .3*vehicle.lr, .3, .1])
-
-
-def test_delayed_steering_uses_only_received_commands():
-    value = state()
-    cfg = dict(settings(CAR), steering_response_delay_s=.070)
-    for ms, angle in ((-90, 0.), (-50, .12), (-10, -.10), (0, -.08), (10, .2)):
-        value.add('servo', Msg(data=value.offset+value.gain*angle), NOW+ms*1_000_000)
-    z = np.array([1., 2., 0., 1.1, 0., 0., -.08])
-    forecast = value.steering_forecast(NOW, z, NOW, cfg, .025)
-    lag = cfg['steering_response_delay_s']
-    assert forecast.end_ns == NOW+round(lag*1e9)
-    assert forecast.intervals == pytest.approx([lag-.050, .040, .010])
-    yaw_rate = 1.21*z[3]/CAR.wheelbase*np.tan([0., .12, -.10, -.08])+.035
-    assert forecast.states[:, 5] == pytest.approx(yaw_rate)
-    assert forecast.states[-1, 2] == pytest.approx(forecast.intervals @ yaw_rate[:-1])
-    assert forecast.command(forecast.states[-1, 6]) == pytest.approx(-.08)
-    assert forecast.states[0, :3] == pytest.approx(z[:3])
-
-
-@pytest.mark.parametrize('invalid', ['gap', 'too_slow', 'stale', 'lock', 'reset'])
-def test_steering_forecast_requires_fresh_in_range_history(invalid):
-    value = state()
-    cfg = dict(settings(CAR), steering_response_delay_s=.070)
-    z = np.array([0., 0., 0., 1.1, 0., 0., 0.])
-    angle = .33 if invalid == 'lock' else .1
-    echoes = (-90, 0) if invalid == 'gap' else (-90, -60, -40, -20, 0)
-    for ms in echoes:
-        value.add('servo', Msg(data=value.offset+value.gain*angle), NOW+ms*1_000_000)
-    if invalid == 'reset':
-        value.clear()
-    if invalid == 'too_slow':
-        z[3] = .5
-    t = NOW-26_000_000 if invalid == 'stale' else NOW
-    assert value.steering_forecast(t, z, NOW, cfg, .025) is None
 
 
 def test_state_ahead_follows_the_commands_already_sent():

@@ -5,10 +5,9 @@ import runpy
 import sys
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
-import pytest
 
 
-def make_mux(monkeypatch, hardware=False, use_estop=False, game_controller_mapping=False):
+def make_mux(monkeypatch, hardware=False, use_estop=False):
     scripts = Path(__file__).resolve().parents[1] / 'scripts'
     if hardware:
         monkeypatch.syspath_prepend(str(scripts.parents[1] / 'jsnd_mpc'))
@@ -27,8 +26,6 @@ def make_mux(monkeypatch, hardware=False, use_estop=False, game_controller_mappi
                            if name == 'simple_mux' else {})
             if hardware and name == 'simple_mux':
                 self.params['mpcc_vehicle_config'] = str(scripts.parent / 'config/CAR/vehicle_config.yaml')
-            if name == 'simple_mux':
-                self.params['game_controller_mapping'] = game_controller_mapping
 
         def declare_parameter(self, key, value):
             self.params.setdefault(key, value)
@@ -70,7 +67,6 @@ def make_mux(monkeypatch, hardware=False, use_estop=False, game_controller_mappi
     estop_factory = Mock(return_value=estop)
     modules = {
         'rclpy': Obj(time=Obj(Time=Obj(from_msg=int))),
-        'rclpy.executors': Obj(ExternalShutdownException=RuntimeError),
         'rclpy.node': Obj(Node=FakeNode),
         'rclpy.qos': Obj(qos_profile_sensor_data=None),
         'pynput': Obj(keyboard=Mock()),
@@ -208,28 +204,6 @@ def test_estop_still_filters_other_mux_modes(monkeypatch):
     assert test.output[-1].drive.speed == 0.
 
 
-@pytest.mark.parametrize('hardware,full_speed', [(False, 4.), (True, 1.)])
-def test_sdl_left_stick_drives_both_directions_and_dpad_does_not(monkeypatch, hardware, full_speed):
-    test = make_mux(monkeypatch, hardware=hardware, game_controller_mapping=True)
-    pad = test.Joy()
-    pad.axes = [0.] * 6
-    pad.buttons = [0] * 15
-    test.mux._joy_cb(pad)
-    pad.buttons[9] = 1
-    test.mux._joy_cb(pad)
-    pad.buttons[9] = 0
-    pad.buttons[11] = 1  # D-pad up
-    test.mux._joy_cb(pad)
-    test.mux.tick()
-    assert test.output[-1].drive.speed == 0.
-    pad.buttons[11] = 0
-    for direction in (1., -1.):
-        pad.axes[1] = direction
-        pad.axes[2] = .25
-        test.mux._joy_cb(pad)
-        test.mux.tick()
-        assert test.output[-1].drive.speed == direction * full_speed
-        assert test.output[-1].drive.steering_angle == pytest.approx(.25 * test.mux.max_steer)
 def test_car_mpcc_waits_for_an_obstacle_but_not_after_a_fault(monkeypatch):
     test = make_mux(monkeypatch, hardware=True)
     mux, now = test.mux, int(test.stamp)

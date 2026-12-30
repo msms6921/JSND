@@ -24,7 +24,6 @@ import json
 import math
 import os
 from pathlib import Path
-import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -43,15 +42,9 @@ def _bridge(context):
         'dynamics': str(config / 'dynamics.yaml'),
         'ego_odom_topic': LaunchConfiguration('ego_odom_topic'),
         'publish_tf': LaunchConfiguration('publish_tf'),
-        'publish_servo_feedback': mpc,
+        'publish_mpc_state': mpc,
         'use_external_opponent': True,
     }
-    if mpc:
-        vehicle_config = LaunchConfiguration('vehicle_config').perform(context) or str(config / 'vehicle_config.yaml')
-        with open(vehicle_config, encoding='utf-8') as stream:
-            servo = yaml.safe_load(stream)['vesc/**']['ros__parameters']
-        for key in ('steering_angle_to_servo_gain', 'steering_angle_to_servo_offset'):
-            params[key] = float(servo[key])
     # test0's generic spawn is 0.75 m off the line. Override only the first
     # Gym pose, leaving RViz resets and the local path guard intact.
     if mpc and map_path.stem == 'test0':
@@ -130,7 +123,6 @@ def generate_launch_description():
     ld.add_action(ego_odom_topic_arg)
     ld.add_action(publish_tf_arg)
     ld.add_action(DeclareLaunchArgument('publish_mpc_state', default_value='false'))
-    ld.add_action(DeclareLaunchArgument('vehicle_config', default_value=''))
     ld.add_action(ego_scan_out_arg)
     # Delay RViz so it creates its OpenGL context AFTER the other nodes' startup
     # burst (gym_bridge raycaster build + ~28 nodes) settles. Starting it in that

@@ -107,7 +107,7 @@ ros2 launch stack_master pitwall.launch.xml sim:=true race:=false
 
 ## MPCC 주행 속도
 
-[controller.yaml](../jsnd_mpc/config/controller.yaml)의 `speed_max: null`은 MPCC 자체의 고정 속도 상한을 해제한다. 시작할 때 솔버에는 차량 모델의 유한한 물리 한계가 들어간다. SIM 기본값은 20 m/s다. 별도 시험 상한이 필요하면 양수로 지정하고 다시 실행한다. 예를 들어 `speed_max: 2.0`으로 제한할 수 있다. 실차 목표 속도는 `car_speed_max`(현재 장애물 시험용 1.2 m/s)로 따로 제한한다. `speed_max`는 측정 속도의 허용 한계로도 쓰이므로 실차에서 낮추면 속도가 조금만 넘어도 정지한다.
+[controller.yaml](../jsnd_mpc/config/controller.yaml)의 `speed_max: null`은 MPCC 자체의 고정 속도 상한을 해제한다. 시작할 때 솔버에는 차량 모델의 유한한 물리 한계가 들어간다. SIM 기본값은 20 m/s다. 별도 시험 상한이 필요하면 양수로 지정하고 다시 실행한다. 예를 들어 `speed_max: 2.0`으로 제한할 수 있다. 실차 목표 속도는 `car_speed_max`(현재 1.5 m/s)로 따로 제한한다. `speed_max`는 측정 속도의 허용 한계로도 쓰이므로 실차에서 낮추면 속도가 조금만 넘어도 정지한다.
 
 일반 주행에서는 [참조 경로 생성기](../jsnd_mpc/jsnd_mpc/reference.py)가 섹터 및 로컬 속도, 곡률, 현재 속도에서 가속할 수 있는 범위를 함께 고려한다. 진행거리 `s ≥ 0`에서 속도 제곱은 `3.5 / |κ|`와 `(vx + 0.50)² + 2 × 1.0 × s` 이하로 잡는다. 0.50 m/s는 Gym 속도 명령으로 가속하기 위한 여유다. 감속이 필요한 지점에서 거꾸로 2.0 m/s² 제동 조건을 적용한다. 경로 이탈 복귀, 추월, 앞차 추종, 정지 지시는 각각 별도로 적용된다.
 
@@ -129,9 +129,9 @@ cd ~/JSND
 - `/behavior_strategy`의 상태, 로컬 경로와 정지 지시를 매 주기 확인한다. `GB_TRACK`은 `/global_waypoints_scaled`의 IQP를 랩 경계에서 이어 쓴다. 로컬 지시와 좌표가 맞아야 하며 두 속도 상한 중 작은 값을 취한다. 로컬 경로의 마지막 점이 실제 정지점인 경우 해당 지시를 지킨다.
 - `START`, `OVERTAKE`, `RECOVERY`, `TRAILING`은 상태 머신이 지정한 열린 경로를 사용한다. 전역 경계의 횡방향 거리를 로컬 경로에 맞춰 이동한다. 경로 끝과 정지점에서 제동하도록 속도를 제한한다. 경로 누락, 역행, 알 수 없는 상태는 정지한다.
 - `/map`이 필요하다. 점유 및 미확인 셀은 통과할 수 없다. 가상 장애물을 켜면 주행 중 `/sim/static_obstacles`를 확인한다. 저속 복귀 중에는 `/sim/dynamic_obstacles`도 확인한다. 추월 경로 작성은 기존 플래너가 담당한다.
-- 실차와 시뮬레이터는 `/car_state/odom`, `/scan`, `/vesc/sensors/servo_position_command`를 받아 같은 코드로 제어 상태를 추정한다. Gym은 가상 오도메트리와 LiDAR를 발행하고, 적용한 조향 명령을 VESC의 서보 피드백 형식으로 돌려준다. 실차는 VESC, IMU, PF 입력의 신선도도 검사한다. 앞차 추종에는 `/car_state/odom_frenet`이 필요하다. 상위 명령 `/vesc/high_level/ackermann_cmd`를 발행하고 mux의 `/vesc/ackermann_cmd`로 실제 전달 명령을 확인한다.
+- Gym의 `/car_state/odom`과 `/mpc/sim_state`는 같은 시각만 짝지어 사용한다. 앞차 추종에는 `/car_state/odom_frenet`도 필요하다. 상위 명령 `/vesc/high_level/ackermann_cmd`를 발행하며 기존 mux가 발행하는 `/vesc/ackermann_cmd`는 확인용으로 구독한다.
 
-- 두 환경 모두 오도메트리의 종방향 속도와 요레이트를 사용하고, 횡속도는 후륜 미끄럼이 작다는 가정에서 `l_r × r`로 추정한다. 조향각은 서보 명령의 보정값으로 추정한다. ROS에서 주행할 때 두 환경 모두 같은 Ackermann 명령 변환을 쓴다. 자동주행은 전진에 한정한다.
+- [Gym 상태](../race_utils/unicorn_gym/f1tenth_gym/gym/f110_gym/envs/base_classes.py)의 순서는 X,Y,δ,V,ψ,r,β다. 기존 odom의 linear.y는 항상 0이다. [Gym 미분식](../race_utils/unicorn_gym/f1tenth_gym/gym/f110_gym/envs/dynamic_models.py)의 위치 변화 방향이 동역학에서 ψ+β이므로 [복원 함수](../race_utils/unicorn_gym/f1tenth_gym_ros/f1tenth_gym_ros/body_state.py)는 vx=Vcosβ, vy=Vsinβ를 쓴다. 0.5 m/s 미만에서는 위치 변화 방향이 ψ라서 남아 있는 β를 무시한다. 후진은 거부한다.
 - x 전방, y 좌측, 반시계 양수다. 동역학의 무게중심 좌표와 실제 Gym 충돌 꼭짓점 계산의 중심이 동일하고 odom, TF, 참조점에 별도 변환이 없다. 이 수치 좌표를 그대로 추종한다. **표시용 URDF는 후륜축에 base_link를 둔다.** 따라서 URDF 차체와 중심 정렬한 외곽 마커는 어긋날 수 있다. 저속 Gym은 같은 좌표를 후륜 기구학식으로 진행시킨다. 분기마다 위치를 평행 이동하지 않는다. 실차 센서에서 동일 상태가 제공된다는 가정도 하지 않는다.
 
 ## 모델과 최적화
@@ -154,14 +154,13 @@ r' = (lf Fyf cosδ − lr Fyr)/Iz
 - θ에서의 법선 오차와 접선 오차, 헤딩, 속도, 입력 크기·변화를 벌점으로 두고 전진량에 보상을 준다. 접선 오차와 ν−vx 벌점으로 진행 변수만 앞서가는 것을 억제한다. 구간 비용은 각 Δt로 한 번 가중한다. 속도 프로필은 참조와 명령 상한으로 사용한다.
 - 트랙 경계는 차체 방향과 길이·폭을 반영해 계산한다. Gym과 선택한 차량 모델의 큰 치수에 각 방향 5 cm를 더한다. 최적화 후 비선형 모델을 다시 적분하고 경계와 마찰 한계를 재검사한다. 예측점 사이에는 지도에서 직선 이동과 최단 각도 회전을 가정한 차체 통과 영역을 검사한다. 지도와 예측 모델의 오차가 있어 실제 연속 궤적의 무충돌을 보장하지 않는다.
 - 예측 오차가 크면 같은 시간 예산 안에서 최대 4회까지 RTI를 수행한다. 이번 주기에서 계산한 유효한 후보 중 비선형 비용이 가장 작은 해를 사용한다. `/mpc/diagnostics`의 `theta_m`은 예측 종점의 가상 전진거리, `progress_rate_mps`는 첫 구간의 ν, `predicted_margin_m`은 예측점에서의 최소 경계 여유다.
-- 계산 중 전략 상태가 바뀌거나 새 속도 상한을 넘으면 기존 결과를 버린다. mux에서 주행 명령을 확인한 경우에만 기존 계산과 같은 기한 안에 최신 전략으로 한 번 다시 계산한다. 기한을 넘기거나 새 계산도 무효이면 정지한다.
+- 계산 중 전략 상태가 바뀌거나 새 속도 상한을 넘으면 기존 결과를 버린다. mux에서 주행 명령을 확인한 경우에만 같은 16 ms 기한 안에 최신 전략으로 한 번 다시 계산한다. 기한을 넘기거나 새 계산도 무효이면 정지한다.
 - 주행 중 acados QP 실패(status 4)가 발생하면 같은 모드에서 mux가 전달한 최근 정상 해를 최대 3개 비교한다. 각 해의 원래 차량 상태는 발행 시점에 100 ms 이내여야 한다. 경과한 구간을 제외하고 현재 상태에서 다시 적분한다. 가속 없이 기존 입력 변화 한계와 경로, 지도, 속도 검사를 통과한 후보 중 비용이 가장 낮은 해의 첫 명령만 한 주기 사용한다. 정지 상태에서 출발하거나 복구 명령을 재사용할 수 없다.
 - 복구 시 `/mpc/diagnostics`에 `status=fallback`, `fallback_age_ms`가 남는다. 전략 변경이나 상한 변경 후 재계산에 성공하면 `replanned_for`가 기록된다. `MPCC summary`의 `fallback_commands`와 `replanned_for`는 각각의 발행 횟수다.
-- 트랙 경계 검사에서 탈락하면 남은 계산 기한 안에 안쪽으로 조향하는 복귀 궤적을 검증한다. 예측 경계 여유가 개선되고 지도와 장애물 검사를 통과하면 `status=boundary_reentry`로 발행한다. 진입 속도가 높으면 예측 감속률을 따라 복귀 목표 속도로 내려간다.
 - 타이어 피크 D는 정적 축 하중에 μ를 곱한다. 코드에서 atan2 분모 하한은 0.3 m/s다. 0.3~0.7 m/s에서 smoothstep으로 동역학 비중을 0에서 1로 바꾼다. 저속은 무게중심 기구학의 `rk=vx tanδ/L`, `vyk=lr rk`를 쓰고 r과 vy가 이에 수렴하는 시간은 0.04 s로 가정했다. RK4 내부 간격은 최대 4 ms다.
 - `TRAILING`은 랩을 고려한 전방 간격과 상대 속도에 본선 기본 게인(목표 간격 1.5+0.10vx, P=0.5, D=0.25)을 사용해 상한을 더 낮춘다. 정적 표적은 속력 0으로 취급한다. 대상 유실, 비가시, 모호한 간격, 0.5 m 이하, Frenet 유실, FTGONLY 및 미지원 상태에서는 정지한다. PP 자동 전환은 없다.
 - [Gym 어댑터](../jsnd_mpc/jsnd_mpc/control.py)는 첫 입력에 대해 속력 V에 `a_cmd/kp`를 더한다. 전진 중 가속·감속은 각각 `10 a_max/v_max`, `10 a_max/|v_min|`이고 정지 시 계수 10 대신 2를 쓴다. 로컬 속도 상한을 넘지 않는다. Gym은 2틱 지연 후 오차가 0.0001 rad를 넘으면 ±3.2 rad/s로 조향한다. 첫 입력의 `ωδ/40`을 누적하고 현재 조향각에서 1틱 변화량인 0.04 rad의 정수배로 도달할 수 있는 목표각을 보낸다. 누적 목표는 측정각 기준 ±1틱 안에 둔다. 급하게 조향을 풀어야 하는 추월에서는 ±3틱까지 허용한다. 상태 전환, 정지, mux 확인 실패 시 누적값을 초기화한다. 명목 모델의 연속 조향 예측과 Gym의 실제 움직임에는 차이가 남는다.
-- [watchdog](../jsnd_mpc/jsnd_mpc/safety.py)은 monotonic 기준이다. 네이티브 솔버는 GIL을 놓고 단일 작업 스레드에서 실행된다. ROS 실행기는 완료 신호와 별도 2 ms 타이머로 20 ms 제한을 점검한다. 늦은 결과는 버리고 작업이 남아 있는 동안 새 요청을 쌓지 않는다. odom 100 ms, 전략 200 ms 초과, 시간 역행, 리셋, 유효한 후보가 없는 경우와 처리되지 않은 오류에는 상위 0 명령과 사유를 발행한다. 정상 입력과 새 해를 확인해야 다시 진행한다. 프로세스 전체 정지나 OS 지연을 막는 하드 실시간 보장은 없으며 mux는 명령과 패드 입력의 수신 시각을 계속 확인한다.
+- [watchdog](../jsnd_mpc/jsnd_mpc/safety.py)은 monotonic 기준이다. 네이티브 솔버는 GIL을 놓고 단일 작업 스레드에서 실행된다. ROS 실행기는 완료 신호와 별도 2 ms 타이머로 16 ms 제한을 점검한다. 늦은 결과는 버리고 작업이 남아 있는 동안 새 요청을 쌓지 않는다. odom 100 ms, 전략 200 ms 초과, 시간 역행, 리셋, 유효한 후보가 없는 경우와 처리되지 않은 오류에는 상위 0 명령과 사유를 발행한다. 정상 입력과 새 해를 확인해야 다시 진행한다. 프로세스 전체 정지나 OS 지연을 막는 하드 실시간 보장은 없으며 mux는 명령과 패드 입력의 수신 시각을 계속 확인한다.
 - 실차 MPCC의 mux는 LiDAR로 충돌까지의 시간을 계산하는 자동 E-Stop 필터를 연결하지 않는다. 운전자는 LB로 수동 전환하고 정지할 수 있다.
 
 ## 정적 장애물과 추월
@@ -205,7 +204,7 @@ CYCLONEDDS_URI="file://$PWD/racing_stack/stack_master/config/SIM/cyclonedds.xml"
 ```bash
 CYCLONEDDS_URI="file://$PWD/racing_stack/stack_master/config/SIM/cyclonedds.xml" \
   ros2 bag record -o "bags/jsnd_mpcc_$(date +%Y%m%d_%H%M%S)" \
-  /mpc/parameters /mpc/diagnostics /mpc/residual /vesc/sensors/servo_position_command \
+  /mpc/parameters /mpc/diagnostics /mpc/residual /mpc/sim_state \
   /mpc/reference_path /mpc/predicted_path /mpc/footprint /mpc/prediction_markers \
   /car_state/odom /car_state/odom_frenet /behavior_strategy /global_waypoints_scaled \
   /vesc/high_level/ackermann_cmd /vesc/ackermann_cmd \
