@@ -1,7 +1,7 @@
 # ksh 브랜치: 실차 MPC
 
 `main`(`faf9c96`)을 기준으로, 시뮬 전용이던 MPC(`jsnd_mpc`)를 실차에서도 실행할 수 있게 수정한 브랜치다.
-2026-12-29 작업 내용 기준이다. `12_29_3`에서 최대 1.2 m/s로 실차 주행을 확인했고, **제동거리는 검증 전**이다.
+2026-12-30 작업 내용 기준이다. `12_29_3`에서 최대 1.35 m/s로 실차 주행을 확인했다. 현재 설정인 1.5 m/s는 시뮬만 확인했고, **제동거리는 검증 전**이다.
 
 - 전체 빌드와 스택 설명: [racing_stack/README.md](racing_stack/README.md)
 - MPC 상세 문서: [racing_stack/docs/mpcc.md](racing_stack/docs/mpcc.md)
@@ -85,7 +85,7 @@ ros2 launch stack_master pitwall.launch.xml race:=true
 | 제어 주기 `hz` | 50 Hz | 40 Hz |
 | 예측 구간 `horizon` | 25개 (1.97초) | 20개 (1.475초) |
 | 계산 제한 시간 `timeout_ms` | 16 ms | 20 ms |
-| 실차 목표 속도 상한 `car_speed_max` | 없음 | 1.2 m/s |
+| 실차 목표 속도 상한 `car_speed_max` | 없음 | 1.5 m/s |
 | 회피 경로 벽 여유 `boundary_margin` | 0.24 m | 0.32 m |
 | 실차 조향 지연 보정 `steer_delay` | 없음 | 0.12초 |
 | 실차 레이스라인 조향 속도 벌점 `car_steer_rate` | 0.045 | 2.0 |
@@ -243,7 +243,21 @@ E-Stop 때문이 아니다. 실차 MPC에는 LiDAR E-Stop이 연결되지 않는
 
 설정은 모두 [controller.yaml](racing_stack/jsnd_mpc/config/controller.yaml)에 있다.
 
+## 조향 보정 (2026-12-30)
+
+코너마다 라인 안쪽으로 최대 16.7 cm 들어갔다. 주행 기록에서 실제 조향이 명령의 1.205배였다(자이로 기준, 위치 추정 기준으로는 1.208배).
+`vehicle_config.yaml`의 서보 변환값을 고쳤다. 수동 조종도 같은 스틱에서 약 17% 덜 꺾인다.
+
+| | 수정 전 | 수정 후 |
+|---|---|---|
+| `steering_angle_to_servo_gain` | -0.99 | -0.822 |
+| `steering_angle_to_servo_offset` | 0.4870 | 0.4922 |
+| 실제 조향 / 명령 | 1.205 | 1.000 |
+| 최대 이탈 (실차, 1.35 m/s, 40초) | 16.7 cm | 11.1 cm |
+| 안전 여유 5 cm를 뺀 최소 벽 간격 | 1 cm | 11 cm |
+
+출발선 코너(s = 0~2 m)의 이탈이 가장 크다. 맵이 매핑 때와 달라졌을 가능성은 확인하지 못했다.
+
 ## 알려진 문서 불일치
 
-`racing_stack/README.md`에는 실차 속도 상한이 1.5 m/s로 적혀 있지만 실제 설정은 1.2 m/s다.
 `mpcc.md`와 `mpcc_checklist.md`에도 이전 값(50 Hz, 16 ms)이 일부 남아 있다. 설정값은 `controller.yaml`을 기준으로 한다.
