@@ -236,17 +236,18 @@ def test_gym_steering_preserves_sub_tick_demand_and_limits(sign):
 
 def test_mpcc_progress_is_optimized_on_nonuniform_grid():
     c = Control(P)
-    assert c.times == pytest.approx([.02]+[.05]*9+[.10]*15)
-    assert sum(c.times) == pytest.approx(1.97)
+    assert c.times == pytest.approx([.025]+[.05]*9+[.10]*10)
+    assert sum(c.times) == pytest.approx(1.475)
     output = c.run(np.zeros(7), straight())
     arc, rate = output['progress'], output['progress_rate']
-    assert len(arc) == 26 and arc[0] == 0 and (rate >= 0).all()
+    assert len(arc) == 21 and arc[0] == 0 and (rate >= 0).all()
     assert np.diff(arc) == pytest.approx(rate*c.times)
     assert output['reference'][:, 0] == pytest.approx(arc)
-    assert 0 < arc[1] < .02  # a fixed 2 m/s time reference would start at .04 m
+    assert 0 < arc[1] < .02  # a fixed 2 m/s time reference would start at .05 m
     assert arc[-1] > 1.
     assert c.warm[2] == pytest.approx(rate[1])
-    assert c.warm[3*9+2] == pytest.approx(.6*rate[9]+.4*rate[10])
+    shift = c.times[0] / c.times[9]
+    assert c.warm[3*9+2] == pytest.approx((1-shift)*rate[9]+shift*rate[10])
     c.reset()
     assert not c.warm.any()
 
@@ -265,12 +266,27 @@ def test_progress_reward_changes_optimal_virtual_speed():
     assert rates[1] > rates[0]
 
 
-def test_track_boundary_overrides_recovery_even_with_free_map():
+@pytest.mark.parametrize('side', [-1., 1.])
+def test_near_boundary_keeps_moving_inward_on_free_map(side):
+    c = Control(load_vehicle('jsnd_car'), hardware=True)
+    grid = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
+    strategy = straight()
+    for w in strategy.local_wpnts:
+        w.d_left = w.d_right = .50
+    out = c.run(np.array([0., side*.35, 0., .8, 0., 0., 0.]), strategy, recovery_map=grid)
+    assert out['boundary_reentry']
+    assert 0. < out['speed'] <= .8
+    assert out['steer']*side < 0.
+    assert abs(out['states'][-1, 1]) < .35
+
+
+def test_boundary_reentry_requires_free_map_and_valid_bounds():
     c = Control(P)
     grid = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
     strategy = straight()
     for w in strategy.local_wpnts:
         w.d_left = 1.
+    grid.blocked[:] = True
     with pytest.raises(RuntimeError, match='initial track boundary'):
         c.run(np.array([0., 1., 0., 0., 0., 0., 0.]), strategy, recovery_map=grid)
     for w in strategy.local_wpnts:
@@ -297,3 +313,52 @@ def test_mpcc_uses_open_planner_path_and_caps(mode):
         assert result['reference'][:, 3].max() <= .75+1.e-10
     if mode == 'OVERTAKE':
         assert max(abs(result['inputs'][:, 1])) <= c.cfg['overtake_rate'] + 1e-8
+
+
+def test_hardware_uses_continuous_servo_and_bounded_speed():
+    with pytest.raises(ValueError, match='CAR'):
+        Control(P, hardware=True)
+    ctrl = Control(load_vehicle('jsnd_car'), hardware=True)
+    z = np.zeros(7)
+    speeds = []
+    for _ in range(16):
+        result = ctrl.run(z, straight())
+        speeds.append(result['speed'])
+    assert 0 < speeds[0] <= .04
+    assert np.all(np.diff(speeds) <= ctrl.cfg['accel_max']*ctrl.times[0]+1e-8)
+    assert .22 < speeds[-1] == pytest.approx(ctrl.cfg['track_speed_lead'])
+    assert max(speeds) <= ctrl.cfg['track_speed_lead']
+    slow = straight()
+    for wp in slow.local_wpnts:
+        wp.vx_mps = .1
+    assert ctrl.run(z, slow)['speed'] <= .1 + 1e-8
+    ctrl.reset()
+    assert ctrl.run(z, straight())['speed'] == pytest.approx(speeds[0])
+    ctrl.reset()
+    z[3] = .49
+    out = ctrl.run(z, corner())
+    assert .5 < out['speed'] <= z[3] + ctrl.cfg['accel_max']*ctrl.times[0]
+    assert out['steer'] == pytest.approx(ctrl.times[0]*out['u'][1])
+    # The CAR cap limits the target. Measured overshoot must brake, not fault.
+    assert out['reference'][:, 3].max() == pytest.approx(ctrl.cfg['car_speed_max'])
+    ctrl.reset()
+    z[3] = 1.7
+    assert 0. < ctrl.run(z, straight())['speed'] <= ctrl.cfg['car_speed_max']
+
+
+def test_car_target_uses_driver_limit(tmp_path):
+    car = tmp_path / 'CAR'
+    car.mkdir()
+    config = car / 'vehicle_config.yaml'
+    config.write_text('vesc/**:\n  ros__parameters:\n    speed_max: 2100.0\n'
+                      '    speed_to_erpm_gain: 4000.0\n    speed_to_erpm_offset: 100.0\n')
+    ctrl = Control(load_vehicle('jsnd_car'), stack_config=tmp_path, hardware=True)
+    assert ctrl.target_max == pytest.approx(.5)
+    z = np.zeros(7)
+    z[3] = .49
+    result = ctrl.run(z, straight())
+    assert result['speed'] <= .5
+    assert result['reference'][:, 3].max() == pytest.approx(.5)
+    config.write_text(config.read_text().replace('4000.0', '0.0'))
+    with pytest.raises(ValueError, match='VESC'):
+        Control(load_vehicle('jsnd_car'), stack_config=tmp_path, hardware=True)

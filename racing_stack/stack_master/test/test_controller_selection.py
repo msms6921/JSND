@@ -148,7 +148,8 @@ def test_sim_exclusive(expand, args, mpc):
     run(sim='true', **args)
     assert ('/mpc_controller' in nodes) is mpc
     assert ('/controller_manager' in nodes) is not mpc
-    assert nodes['/bridge']['publish_mpc_state'] is mpc
+    assert nodes['/bridge']['publish_servo_feedback'] is mpc
+    assert nodes['/simple_mux']['game_controller_mapping'] is True
     assert nodes['/simple_mux']['out_topic'] == '/vesc/ackermann_cmd'
     assert nodes['/simple_mux']['in_topic'] == '/vesc/high_level/ackermann_cmd'
     assert nodes['/static_avoidance_planner']['evasion_distance'] == (.42 if mpc else .35)
@@ -188,9 +189,27 @@ def test_opponent_model_requires_virtual_tf_source(expand, virtual):
         assert nodes['/opponent_vehicle']['sim'] is True
 
 
+@pytest.mark.parametrize('controller', ['mpc', 'pure_pursuit'])
+def test_real_controller_selection(expand, controller):
+    run, nodes = expand
+    run(controller=controller)
+    mpc = controller == 'mpc'
+    assert '/bridge' not in nodes
+    assert '/particle_filter' in nodes
+    assert nodes['/simple_mux']['hardware_mpcc'] is mpc
+    assert Path(nodes['/simple_mux']['mpcc_vehicle_config']) == (
+        Path(__file__).resolve().parents[1] / 'config/CAR/vehicle_config.yaml')
+    assert ('/controller_manager' in nodes) is not mpc
+    assert ('/mpc_controller' in nodes) is mpc
+    if mpc:
+        assert nodes['/mpc_controller'] == dict(
+            sim=False, vehicle_profile='jsnd_car', virtual=False, calibration_file='')
+
+
 @pytest.mark.parametrize('args,reason', [
-    ({'controller': 'mpc'}, 'requires sim:=true'),
-    ({'controller': 'mpc', 'sim': 'false'}, 'requires sim:=true'),
+    ({'controller': 'mpc', 'virtual': 'true'}, 'virtual:=false'),
+    ({'controller': 'mpc', 'localization': 'kiss'}, 'localization:=pf'),
+    ({'controller': 'mpc', 'vehicle_profile': 'sim'}, 'vehicle_profile:=jsnd_car'),
     ({'controller': 'mpcc', 'sim': 'true'}, 'controller'),
     ({'controller': 'mpc', 'sim': 'true', 'vehicle_profile': 'typo'}, 'vehicle_profile'),
 ])

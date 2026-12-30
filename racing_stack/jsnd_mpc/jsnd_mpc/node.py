@@ -1,10 +1,12 @@
-"""JSND SIM-only controller. Only the executor thread may publish commands."""
+"""JSND MPCC controller. Only the executor thread may publish commands."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from functools import partial
 import json
 from math import cos, sin
 from pathlib import Path
+import sys
 from time import monotonic
 
 from ackermann_msgs.msg import AckermannDriveStamped
@@ -13,19 +15,21 @@ from f110_msgs.msg import BehaviorStrategy, ObstacleArray, WpntArray
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as RosPath
 import numpy as np
+import yaml
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from sensor_msgs.msg import Imu, LaserScan
+from std_msgs.msg import Float64, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .control import Control
+from .hardware import HardwareState
 from .recovery_map import RecoveryMap
 from .reference import RacingLine
-from .safety import Deadline, StatePair, check_recovery_obstacles, check_static_path, fresh, stamp
+from .safety import Deadline, check_recovery_obstacles, check_static_path, fresh, stamp
 from .telemetry import DriveSummary, Residuals, diagnostics
 from .vehicle import load_vehicle
 from .visualization import clear_prediction, prediction_markers
@@ -60,31 +64,65 @@ def footprint(stamp_msg, z, vehicle):
 class ControllerNode(Node):
     def __init__(self):
         super().__init__('mpc_controller')
-        if self.declare_parameter('sim', False).value is not True:
-            raise RuntimeError('mpc_controller requires sim:=true. No hardware support.')
+        self.sim = self.declare_parameter('sim', False).value
         profile = self.declare_parameter('vehicle_profile', 'sim').value
         virtual = self.declare_parameter('virtual', True).value
+        if not self.sim and (profile != 'jsnd_car' or virtual):
+            raise RuntimeError('Hardware MPCC requires jsnd_car and physical sensors')
         calibration = self.declare_parameter('calibration_file', '').value
         config = Path(get_package_share_directory('jsnd_mpc'))/'config'
         stack = Path(get_package_share_directory('stack_master'))/'config'
         self.p = load_vehicle(profile, calibration, stack, config)
-        self.control = Control(self.p, config, stack)
+        self.control = Control(self.p, config, stack, hardware=not self.sim, ackermann_targets=True)
         self.c = self.control.cfg
         self.metadata = json.dumps(dict(controller='MPCC', solver='acados SQP_RTI HPIPM',
                                         intervals_s=self.control.times.tolist(), vehicle=asdict(self.p), config=self.c,
-                                        gym_ground_truth=True, virtual=virtual), allow_nan=False)
+                                        state_source='odometry_and_steering_feedback',
+                                        virtual=virtual), allow_nan=False)
         self.get_logger().info(self.metadata)
-        self.pair = StatePair()
+        vehicle_dir = stack / ('SIM' if self.sim else 'CAR')
+        params = yaml.safe_load((vehicle_dir/'vehicle_config.yaml').read_text())
+        servo = params['vesc/**']['ros__parameters']
+        extra_inputs = ()
+        pose_to_cg = 0. if self.sim else self.p.lr
+        if not self.sim:
+            from vesc_msgs.msg import VescStateStamped
+
+            extra_inputs = (
+                ('core', VescStateStamped, '/vesc/sensors/core'),
+                ('imu', Imu, '/vesc/sensors/imu_corrected'),
+                ('wheel', Odometry, '/vesc/odom'),
+                ('pf', Odometry, '/pf/pose/odom'),
+            )
+        self.pair = HardwareState(self.p, servo, self.c['odom_age'],
+                                  auxiliary_channels=tuple(k for k, _, _ in extra_inputs),
+                                  pose_to_cg=pose_to_cg)
+        for channel, message, topic in (
+                ('scan', LaserScan, '/scan'),
+                ('servo', Float64, '/vesc/sensors/servo_position_command'),
+                *extra_inputs):
+            self.create_subscription(message, topic, lambda m, k=channel: self.sample(k, m),
+                                     qos_profile_sensor_data)
         self.strategy = self.frenet = self.length = self.mux = self.line = None
         self.sent = deque(maxlen=12)
+        self.plans = deque(maxlen=3)
+        self.pending_plan = None
+        self.retry_reason = None
         self.last_reason = None
         self.last_view = 0.
         self.need_reset = False
         self.new_pose = False
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mpcc')
-        self.job = Deadline(self.c['timeout_ms']/1000)
+        timeout = self.c['timeout_ms']/1000
+        # Reserve up to 4 ms for one history rollout and leave 1 ms before the next tick.
+        grace = max(0., min(.004, self.control.times[0]-timeout-.001))
+        self.job = Deadline(timeout, grace)
         self.residuals = Residuals(self.control.times[0])
         self.summary = DriveSummary()
+        if not self.sim:
+            self.create_subscription(Float64, '/vesc/commands/motor/speed',
+                                     lambda msg: self.summary.motor('command', msg.data),
+                                     qos_profile_sensor_data)
         self.drive = self.create_publisher(AckermannDriveStamped, '/vesc/high_level/ackermann_cmd', 1)
         self.info = self.create_publisher(String, '/mpc/diagnostics', 10)
         self.events = self.create_publisher(String, '/pitwall/events', 1)
@@ -106,14 +144,13 @@ class ControllerNode(Node):
         self.plan = self.create_publisher(RosPath, '/mpc/reference_path', 1)
         self.body = self.create_publisher(Marker, '/mpc/footprint', 1)
         self.create_subscription(Odometry, '/car_state/odom', lambda m: self.sample('odom', m), 5)
-        self.create_subscription(JointState, '/mpc/sim_state', lambda m: self.sample('gt', m), 5)
         self.create_subscription(BehaviorStrategy, '/behavior_strategy', self.behavior, 1)
         self.create_subscription(Odometry, '/car_state/odom_frenet',
                                  lambda m: setattr(self, 'frenet', m), 1)
         self.create_subscription(WpntArray, '/global_waypoints_scaled', self.track, 1)
         self.create_subscription(AckermannDriveStamped, '/vesc/ackermann_cmd',
                                  lambda m: setattr(self, 'mux', m), 1)
-        self.create_subscription(PoseWithCovarianceStamped, '/sim/initialpose',
+        self.create_subscription(PoseWithCovarianceStamped, '/sim/initialpose' if self.sim else '/initialpose',
                                  self.initial_pose,
                                  qos_profile_sensor_data)
         # A native solve releases the GIL. ROS never blocks on its result.
@@ -137,7 +174,7 @@ class ControllerNode(Node):
         elif self.recovering:
             event = 'MPCC low-speed re-entry'
         elif self.sent:
-            event = 'MPCC ready | Keyboard: A auto, H manual'
+            event = 'MPCC ready | Keyboard: A auto, H manual' if self.sim else 'MPCC ready | CAR'
         else:
             return
         if event != self.last_event:
@@ -176,7 +213,9 @@ class ControllerNode(Node):
 
     def sample(self, channel, msg):
         try:
-            pair = self.pair.add(channel, msg)
+            pair = self.pair.add(channel, msg, self.get_clock().now().nanoseconds)
+            if channel == 'core':
+                self.summary.motor('measured', msg.state.speed)
             if pair is not None:
                 self.summary.observe(pair[1][6])
                 for row in self.residuals.observe(*pair):
@@ -199,6 +238,7 @@ class ControllerNode(Node):
 
     def check(self, t, strategy):
         now = self.get_clock().now().nanoseconds
+        self.pair.check(now)
         if not fresh(now, t, self.c['odom_age']):
             raise ValueError('stale or future odometry')
         if strategy is None or not fresh(now, stamp(strategy), self.c['strategy_age']):
@@ -229,6 +269,29 @@ class ControllerNode(Node):
                     return next(u for t, _, _, u in self.sent if t == key)
         return None
 
+    def confirmed_plans(self, t, previous):
+        # A published command alone is not evidence of autonomous driving.
+        # Require an exact mux echo on consecutive ticks and never cache a
+        # fallback. A new strategy mode, map or line starts a new history.
+        pending, self.pending_plan = self.pending_plan, None
+        if previous is None or pending is None:
+            self.plans.clear()
+            return ()
+        cmd_ns, state_ns, mode, line, grid, inputs, advance_ns = pending
+        if (stamp(self.mux) != cmd_ns or self.mux.drive.speed <= 0 or
+                self.strategy.state != mode or self.line is not line or
+                self.recovery_map is not grid or t <= state_ns):
+            self.plans.clear()
+            return ()
+        self.plans.appendleft((state_ns, inputs, advance_ns))
+        return tuple((t-source, u, lead) for source, u, lead in self.plans)
+
+    def steering_forecast(self, t, z, strategy):
+        if self.sim or strategy.state != 'GB_TRACK':
+            return None
+        return self.pair.steering_forecast(t, z, self.get_clock().now().nanoseconds,
+                                           self.c, self.control.times[0])
+
     def tick(self):
         try:
             self.poll()
@@ -236,7 +299,8 @@ class ControllerNode(Node):
                 self.stop('worker busy')
                 return
             if self.pair.latest is None:
-                raise ValueError('waiting for synchronized Gym state')
+                self.pair.check(self.get_clock().now().nanoseconds)
+                raise ValueError('waiting for odometry and steering estimate')
             t, z = self.pair.latest
             frenet = self.check(t, self.strategy)
             if self.need_reset:
@@ -247,37 +311,127 @@ class ControllerNode(Node):
             if previous is None:
                 self.control.last.fill(0.)  # no confirmed autonomous input yet
                 self.control.steer_target = None
+                self.control.speed_target = None
             else:
                 self.control.last = previous.copy()
+                if self.control.speed_target is not None:
+                    # Repeated feedback for one mux stamp must not ramp up
+                    # the target again before the next command is confirmed.
+                    self.control.speed_target = min(self.control.speed_target, self.mux.drive.speed)
             if self.line is None or self.recovery_map is None:
                 raise ValueError('waiting for scaled racing line and map')
             self.snapshot = t, z, self.strategy, self.recovery_map, self.line
+            history = self.confirmed_plans(t, previous)
+            forecast = None
+            if previous is not None and self.mux.drive.speed > 0.:
+                forecast = self.steering_forecast(t, z, self.strategy)
+            self.deadline_history = (history if self.strategy.state == 'GB_TRACK' and not self.recovering
+                                     else ())
+            self.retry_reason = None
             self.job.submit(self.pool, self.control.run, z, self.strategy, frenet, self.length,
-                            self.recovery_map, self.line)
+                            self.recovery_map, self.line, history, None, forecast,
+                            allow_fallback=bool(self.deadline_history))
             self.job.future.add_done_callback(lambda _: self.ready.trigger() if self.context.ok() else None)
         except Exception as exc:
             self.stop(str(exc))
 
+    def retry_strategy(self, reason, result):
+        # Discard the old output. Only a new solve on the updated strategy
+        # can authorize motion, and it must fit the original deadline.
+        if self.retry_reason or result.get('fallback_age_ns') is not None:
+            raise ValueError(reason)
+        previous = self.previous_input()
+        if previous is None or self.mux.drive.speed <= 0:
+            raise ValueError(reason)
+        t, z, _, grid, line = self.snapshot
+        frenet = self.check(t, self.strategy)
+        self.retry_reason = reason
+        self.plans.clear()
+        self.control.last = previous.copy()
+        self.control.steer_target = None
+        self.control.speed_target = min(z[3], self.mux.drive.speed)
+        self.snapshot = t, z, self.strategy, grid, line
+        self.job.retry(self.pool, self.control.run, z, self.strategy, frenet, self.length,
+                       grid, line, (), self.job.start+self.job.timeout, result.get('steering_forecast'))
+        self.job.future.add_done_callback(lambda _: self.ready.trigger() if self.context.ok() else None)
+
+    def retry_deadline(self, reason, result=None):
+        if (not self.job.allow_fallback or self.job.retried or
+                (result is not None and (result['recovering'] or result.get('boundary_reentry')
+                                         or result.get('fallback_age_ns') is not None))):
+            raise TimeoutError(reason)
+        # Leave 0.5 ms for the executor's live checks and publication.
+        rollout_deadline = self.job.fallback_deadline-.0005
+        if monotonic() >= rollout_deadline:
+            raise TimeoutError(reason)
+        source, _, _, grid, line = self.snapshot
+        strategy = self.strategy
+        if (grid is not self.recovery_map or line is not self.line or
+                self.pair.latest is None or strategy is None or strategy.state != 'GB_TRACK'):
+            raise ValueError('deadline fallback map, path mode or state changed')
+        previous = self.previous_input()
+        if previous is None or stamp(self.mux) != self.sent[-1][0] or self.mux.drive.speed <= 0.:
+            raise ValueError('deadline fallback requires the latest mux confirmation')
+        t, z = self.pair.latest
+        frenet = self.check(t, strategy)
+        forecast = self.steering_forecast(t, z, strategy)
+        history = tuple((age+t-source, inputs, lead) for age, inputs, lead in self.deadline_history)
+        # Restore the last applied input if the normal solution finished but missed publication.
+        self.control.last = previous.copy()
+        self.control.speed_target = min(z[3], self.mux.drive.speed)
+        self.control.steer_target = None
+        self.snapshot = t, z, strategy, grid, line
+        self.retry_reason = reason
+        self.job.retry(self.pool, partial(self.control.run, fallback_only=True), z, strategy,
+                       frenet, self.length, grid, line, history, rollout_deadline, forecast,
+                       fallback=True)
+        self.job.future.add_done_callback(lambda _: self.ready.trigger() if self.context.ok() else None)
+
     def poll(self):
         try:
-            result = self.job.poll()
+            try:
+                result = self.job.poll()
+            except RuntimeError as exc:
+                if str(exc) in ('reference timeout', 'solver timeout', 'cycle timeout'):
+                    return self.retry_deadline(str(exc))
+                raise
             if result is None:
                 return
+            late_fallback = self.job.fallback_retry
+            deadline = self.job.fallback_deadline if late_fallback else self.job.start+self.job.timeout
+            if not late_fallback and monotonic() >= deadline:
+                return self.retry_deadline('publish deadline', result)
             t, z, strategy, grid, line = self.snapshot
             if self.line is not line or line is None:
                 raise ValueError('racing line changed during solve')
             if grid is not self.recovery_map or grid is None:
                 raise ValueError('recovery map changed during solve')
             self.check(t, strategy)
+            age_ns = result.get('fallback_age_ns')
+            boundary_reentry = result.get('boundary_reentry', False)
+            forecast = result.get('steering_forecast')
+            if age_ns is not None:
+                now = self.get_clock().now().nanoseconds
+                if (not fresh(now, t-age_ns, min(.1, self.c['odom_age'])) or
+                        self.previous_input() is None or stamp(self.mux) != self.sent[-1][0] or
+                        not 0 < result['speed'] <= min(z[3], self.mux.drive.speed)+1e-6):
+                    raise ValueError('fallback stale or unconfirmed')
             if self.strategy is not strategy:
                 # Cancellation on new stop/cap/path while a solve was running.
                 if self.strategy.state != strategy.state:
-                    raise ValueError('strategy changed during solve')
+                    return self.retry_strategy('strategy changed during solve', result)
                 frenet = self.check(t, self.strategy)
-                ref = self.control.ref.build(self.strategy, z, self.control.times,
-                                             self.c['speed_max'], frenet, self.length, line)
-                if result['speed'] > ref[0, 3]+1e-6:
-                    raise ValueError('new lower speed cap')
+                if forecast is None:
+                    ref = measured_ref = self.control.ref.build(
+                        self.strategy, z, self.control.times, self.control.target_max, frenet,
+                        self.length, line)
+                else:
+                    ref, measured_ref, updated_forecast = self.control.build_reference(
+                        self.strategy, z, frenet, self.length, line, forecast)
+                    if updated_forecast is not forecast:
+                        return self.retry_strategy('steering prediction invalid on new path', result)
+                if result['speed'] > min(ref[0, 3], measured_ref[0, 3])+1e-6:
+                    return self.retry_strategy('new lower speed cap', result)
                 if self.control.ref.recovering != result['recovering']:
                     raise ValueError('recovery mode changed during solve')
                 # Compare paths at the optimized progress, independent of
@@ -286,31 +440,41 @@ class ControllerNode(Node):
                 arc = result['progress']
                 updated = np.column_stack([np.interp(arc, spatial[:, 5], spatial[:, j]) for j in (0, 1, 3)])
                 shift = np.linalg.norm(updated[:, :2] - result['reference'][:, :2], axis=1)
-                if shift.max() > self.c['recovery_exit']:
+                if shift.max() > self.c['path_update_tolerance_m']:
                     raise ValueError('recovery path changed during solve' if result['recovering']
                                      else 'strategy path changed during solve')
                 if np.any(updated[:, 2]+1.e-5 < result['reference'][:, 3]):
-                    raise ValueError('new lower speed cap')
+                    return self.retry_strategy('new lower speed cap', result)
                 if result['recovering']:
                     result['recovery_end_m'] = self.control.ref.check_reentry(
                         result['states'], self.p.wheelbase)
                     result['offset_m'] = self.control.ref.offset
-            if result['recovering']:
+            checked_states = result.get('checked_states', result['states'])
+            intervals = result.get('checked_intervals', self.control.times)
+            if result['recovering'] or age_ns is not None or boundary_reentry:
                 check_recovery_obstacles(self.obstacles, self.get_clock().now().nanoseconds,
-                                         self.c['strategy_age'], result['states'], self.control.times,
+                                         self.c['strategy_age'], checked_states, intervals,
                                          self.control.body_length, self.control.body_width)
-            elif 'static' in self.obstacles:
+            if not result['recovering'] and 'static' in self.obstacles:
                 check_static_path(self.obstacles['static'], self.get_clock().now().nanoseconds,
-                                  self.c['strategy_age'], result['states'], self.control.times,
+                                  self.c['strategy_age'], checked_states, intervals,
                                   self.control.body_length, self.c)
-            if monotonic()-self.job.start >= self.job.timeout:
-                raise TimeoutError('publish deadline')
+            if monotonic() >= deadline:
+                if not late_fallback:
+                    return self.retry_deadline('publish deadline', result)
+                raise TimeoutError('deadline fallback publish timeout')
             cmd = self.command(result['speed'], result['steer'])
             self.recovering = result['recovering']
             if self.last_reason is not None:
                 self.last_view = 0.  # restore the preview on the first new solution
             self.last_reason = None
             self.sent.append((stamp(cmd), result['speed'], result['steer'], result['u']))
+            if age_ns is None and not boundary_reentry and result['speed'] > 0:
+                self.pending_plan = (stamp(cmd), t, strategy.state, line, grid, result['inputs'],
+                                     result.get('model_advance_ns'))
+            else:
+                self.plans.clear()
+                self.pending_plan = None
             self.residuals.add(t, z, result, stamp(cmd), strategy.state)
             data = diagnostics(self.p, z, result)
             data.update(status='feasible', reason='', stamp_ns=stamp(cmd), state_ns=t,
@@ -321,6 +485,18 @@ class ControllerNode(Node):
                         speed=result['speed'], steer=result['steer'],
                         steer_target=result['steer_target'], violation=False)
             data['previous_input_confirmed'] = self.previous_input() is not None
+            data['steering_delay_ms'] = 0. if forecast is None else forecast.delay_ns*1e-6
+            if forecast is not None:
+                data.update(steering_gain=forecast.gain, model_start_ns=forecast.end_ns,
+                            model_steer_rad=forecast.states[-1, 6],
+                            delayed_yaw_rate_radps=forecast.states[0, 5])
+            if age_ns is not None:
+                data.update(status='fallback', reason=self.retry_reason if late_fallback else 'acados QP failure',
+                            fallback_age_ms=age_ns*1e-6)
+            if boundary_reentry:
+                data.update(status='boundary_reentry', reason='track clearance')
+            if self.retry_reason:
+                data['replanned_for'] = self.retry_reason
             self.summary.success(data)
             if self.mux is not None:
                 data.update(mux_ns=stamp(self.mux), mux_speed=self.mux.drive.speed,
@@ -329,19 +505,22 @@ class ControllerNode(Node):
             if monotonic()-self.last_view >= 0.1:
                 self.last_view = monotonic()
                 ts = rclpy.time.Time(nanoseconds=t).to_msg()
-                self.plan.publish(path(ts, result['reference']))
-                self.pred.publish(path(ts, result['states']))
+                ref_stamp = (ts if forecast is None else
+                             rclpy.time.Time(nanoseconds=forecast.end_ns).to_msg())
+                self.plan.publish(path(ref_stamp, result['reference']))
+                self.pred.publish(path(ts, checked_states))
                 self.body.publish(footprint(ts, z, self.p))
-                self.show_prediction(ts, result['states'])
+                self.show_prediction(ts, checked_states, intervals)
         except Exception as exc:
             self.stop(str(exc))
 
-    def show_prediction(self, ts, states=None):
+    def show_prediction(self, ts, states=None, intervals=None):
         # Rendering is optional and must not veto an already accepted command.
         try:
             if self.markers.get_subscription_count():
                 msg = clear_prediction(ts) if states is None else prediction_markers(
-                    ts, states, self.control.times, self.control.body_length, self.control.body_width)
+                    ts, states, self.control.times if intervals is None else intervals,
+                    self.control.body_length, self.control.body_width)
                 self.markers.publish(msg)
         except Exception as exc:
             self.get_logger().warn(f'MPCC preview unavailable: {exc}', throttle_duration_sec=5.)
@@ -358,6 +537,8 @@ class ControllerNode(Node):
         self.need_reset = True
         self.residuals.clear()
         self.sent.clear()
+        self.plans.clear()
+        self.pending_plan = None
         cmd = self.command()
         self.summary.stops[reason] += 1
         if self.pair.latest is not None and monotonic()-self.last_view >= 0.1:
@@ -386,15 +567,27 @@ class ControllerNode(Node):
 
 
 def main():
+    # The solver thread shares the GIL with the ROS callbacks. The default 5 ms
+    # switch interval can consume the control-cycle budget in a few handoffs.
+    sys.setswitchinterval(0.0005)
     rclpy.init()
     node = ControllerNode()
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
-    finally:
+    except RuntimeError:
+        # SIGINT may invalidate the ROS context while a callback publishes.
         if node.context.ok():
-            node.command()
-        node.pool.shutdown(wait=False, cancel_futures=True)
-        node.destroy_node()
-        rclpy.try_shutdown()
+            raise
+    finally:
+        try:
+            if node.context.ok():
+                node.command()
+        except RuntimeError:
+            if node.context.ok():
+                raise
+        finally:
+            node.pool.shutdown(wait=False, cancel_futures=True)
+            node.destroy_node()
+            rclpy.try_shutdown()

@@ -20,7 +20,11 @@
     base_link_to_vesc_imu_rot:
       parent: base_link
       child: vesc_imu_rot
-      xyz: [0.07, 0.0, 0.04] #수정전 [0.0, 0.0, 0.0]
+      # xyz: [0.07, 0.0, 0.04]  # V4 수정 전 [m] (초기값 [0.0, 0.0, 0.0])
+      # V4 전방 데크 STL 기준, VESC 장착 홀 중심은 라이다 장착 홀 중심보다
+      # 79.5 mm 뒤에 있어 X = 270 - 79.5 = 190.5 mm. 두 중심 모두 Y = 0.
+      # IMU 칩의 XY는 VESC 장착 홀 중심으로 근사. 높이와 장착 각도는 기존값 유지.
+      xyz: [0.1905, 0.0, 0.04]
       rpy: [0.0, 0.0, 0.0]
     vesc_imu_rot_to_vesc_imu:
       parent: vesc_imu_rot

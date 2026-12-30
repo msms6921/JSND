@@ -1,0 +1,36 @@
+{
+  "configurations": [
+    {
+      "browse": {
+        "databaseFilename": "${workspaceFolder}/.vscode/browse.vc.db",
+        "limitSymbolsToIncludedHeaders": false
+      },
+      "includePath": [
+        "/home/jsnd/JSND/install/urg_c/include/**",
+        "/home/jsnd/JSND/install/grid_filter/include/**",
+        "/opt/ros/jazzy/include/**",
+        "/home/jsnd/JSND/racing_stack/perception/include/**",
+        "/home/jsnd/JSND/racing_stack/race_utils/f110_utils/libs/frenet_conversion/include/**",
+        "/home/jsnd/JSND/racing_stack/race_utils/f110_utils/libs/grid_filter/include/**",
+        "/home/jsnd/JSND/racing_stack/race_utils/f110_utils/libs/polygon_filter/include/**",
+        "/home/jsnd/JSND/racing_stack/race_utils/pitwall/include/**",
+        "/home/jsnd/JSND/racing_stack/sensor/laser_proc/include/**",
+        "/home/jsnd/JSND/racing_stack/sensor/transport_drivers/io_context/include/**",
+        "/home/jsnd/JSND/racing_stack/sensor/transport_drivers/serial_driver/include/**",
+        "/home/jsnd/JSND/racing_stack/sensor/urg_node/include/**",
+        "/home/jsnd/JSND/racing_stack/sensor/vesc/vesc_ackermann/include/**",
+        "/home/jsnd/JSND/racing_stack/sensor/vesc/vesc_driver/include/**",
+        "/home/jsnd/JSND/racing_stack/state_estimation/cartographer_ros/cartographer_ros/include/**",
+        "/home/jsnd/JSND/racing_stack/state_estimation/cartographer_ros/cartographer_rviz/include/**",
+        "/home/jsnd/JSND/racing_stack/state_estimation/kiss_icp_localization/include/**",
+        "/usr/include/**"
+      ],
+      "name": "ros2",
+      "intelliSenseMode": "gcc-x64",
+      "compilerPath": "/usr/bin/gcc",
+      "cStandard": "gnu11",
+      "cppStandard": "c++17"
+    }
+  ],
+  "version": 4
+}

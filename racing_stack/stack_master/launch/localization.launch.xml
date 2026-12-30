@@ -14,6 +14,8 @@
   <arg name="map"                                  description="Map name (folder in stack_master/maps/)"/>
   <arg name="localization"  default="cartographer" description="Localization algorithm: cartographer | pf | kiss"/>
   <arg name="vehicle_config" default="$(find-pkg-share stack_master)/config/CAR/vehicle_config.yaml"/>
+  <arg name="hardware_mpcc" default="false"/>
+  <arg name="game_controller_mapping" default="false"/>
   <arg name="use_estop"     default="false"        description="Use emergency stop (true) or not (false)"/>
   <arg name="virtual"       default="false"        description="Inject virtual opponent/obstacles (scan overlay etc.) onto the real LiDAR"/>
   <arg name="debug"         default="false"        description="Enable verbose debug logging (KISS STAT prints), off by default so a normal race doesn't pay the per-scan log line cost"/>
@@ -35,6 +37,8 @@
     <arg name="sim"            value="false"/>
     <arg name="map"            value="$(var map)"/>
     <arg name="vehicle_config" value="$(var vehicle_config)"/>
+    <arg name="hardware_mpcc" value="$(var hardware_mpcc)"/>
+    <arg name="game_controller_mapping" value="$(var game_controller_mapping)"/>
     <arg name="use_estop"      value="$(var use_estop)"/>
     <arg name="virtual"        value="$(var virtual)"/>
     <arg name="odom_tf"        value="$(var odom_tf)"/>

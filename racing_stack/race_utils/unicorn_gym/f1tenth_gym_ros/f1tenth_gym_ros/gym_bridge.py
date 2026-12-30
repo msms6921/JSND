@@ -25,13 +25,13 @@ import rclpy
 from rclpy.node import Node
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.parameter import ParameterType
-from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
-from sensor_msgs.msg import JointState, LaserScan
+from sensor_msgs.msg import LaserScan
 from nav_msgs.msg import Odometry, OccupancyGrid
-from std_msgs.msg import Empty, Float32, Bool
+from std_msgs.msg import Empty, Float32, Float64, Bool
 from geometry_msgs.msg import PoseStamped
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from geometry_msgs.msg import Twist
@@ -46,7 +46,6 @@ from tf2_ros import TransformBroadcaster
 # Installs a numba shim and swaps ScanSimulator2D -> range_libc RayMarching.
 # MUST run before gym.make('f110_gym:...').
 from f1tenth_gym_ros import numba_free  # noqa: F401
-from f1tenth_gym_ros.body_state import body_state
 from f1tenth_gym_ros.respawn import respawn_pose
 
 import pitwall  # one-line telemetry: pitwall.event(...) -> /pitwall/events
@@ -278,9 +277,12 @@ class GymBridge(Node):
         self.ego_scan_pub = self.create_publisher(
             LaserScan, ego_scan_topic, 10)
         self.ego_odom_pub = self.create_publisher(Odometry, ego_odom_topic, 10)
-        self.mpc_state_pub = None
-        if self._param('publish_mpc_state', False):
-            self.mpc_state_pub = self.create_publisher(JointState, '/mpc/sim_state', 10)
+        self.servo_feedback_pub = None
+        if self._param('publish_servo_feedback', False):
+            self.servo_gain = self.get_parameter('steering_angle_to_servo_gain').value
+            self.servo_offset = self.get_parameter('steering_angle_to_servo_offset').value
+            self.servo_feedback_pub = self.create_publisher(
+                Float64, '/vesc/sensors/servo_position_command', 10)
         self.fake_vesc_odom_pub = self.create_publisher(Odometry, '/vesc/odom', 10)
         self.ego_drive_published = False
         self.opp_drive_published = False
@@ -311,8 +313,8 @@ class GymBridge(Node):
             PoseWithCovarianceStamped,
             '/initialpose',
             self.ego_reset_callback,
-            # Do not reset Gym between env.step and the paired odom/state sample.
-            callback_group=cb_group1 if self.mpc_state_pub is not None else None,
+            # Do not reset Gym during a sensor publication tick.
+            callback_group=cb_group1 if self.servo_feedback_pub is not None else None,
             qos_profile=best_effort_qos_profile)
         # A prolonged virtual collision can be reset at a clear upstream point.
         self._raceline = None        # (N,3) [x, y, psi]
@@ -721,15 +723,10 @@ class GymBridge(Node):
         self.obs, _, self.done, _ = self.env.step(np.array([ego_act, opp_act]))
         self.ts = self.get_clock().now().to_msg()
         self._update_state()
-        if self.mpc_state_pub is not None:
-            # Capture before virtual collision handling can mutate or respawn
-            # the agent. The legacy odometry uses this exact step's observation.
-            sample = JointState()
-            sample.header.stamp = self.ts
-            sample.header.frame_id = 'base_link'
-            sample.name = ['vx', 'vy', 'r', 'delta']
-            sample.position = body_state(self.env.unwrapped.sim.agents[0].state)
-            self.mpc_state_pub.publish(sample)
+        if self.servo_feedback_pub is not None:
+            # Match the real VESC interface, which echoes the steering command.
+            position = self.servo_offset + self.servo_gain * ego_act[0]
+            self.servo_feedback_pub.publish(Float64(data=float(np.clip(position, 0., 1.))))
         # odom + tf track the physics rate
         self._publish_odom(self.ts)
         self._publish_transforms(self.ts)
@@ -742,7 +739,7 @@ class GymBridge(Node):
             self._scan_tick = 0
             self._publish_scans(self.ts)
         # A respawn replaces self.obs. Finish publishing the matching scan,
-        # odometry and body state before resetting the environment.
+        # odometry and steering feedback before resetting the environment.
         self._check_collision()
         self._report_collisions()
 
@@ -830,7 +827,7 @@ class GymBridge(Node):
             scan.angle_min = self.angle_min
             scan.angle_max = self.angle_max
             scan.angle_increment = self.angle_inc
-            scan.range_min = 0.
+            scan.range_min = 0.02
             scan.range_max = 30.
             scan.ranges = self.ego_scan
             scan.intensities = self.ego_scan  # Use range as intensity for rainbow coloring
@@ -994,20 +991,20 @@ def main(args=None):
     rclpy.init(args=args)
     gym_bridge = GymBridge()
     
-    # Keep the 80 Hz Gym step and synchronized MPC samples on one worker.
+    # Keep the 80 Hz Gym step and sensor publications on one worker for MPCC.
     # Thread-pool dispatch under virtual perception caused >100 ms odom gaps.
-    executor = (SingleThreadedExecutor() if gym_bridge.mpc_state_pub is not None
+    executor = (SingleThreadedExecutor() if gym_bridge.servo_feedback_pub is not None
                 else MultiThreadedExecutor())
     executor.add_node(gym_bridge)
 
     try:
         executor.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         gym_bridge.get_logger().info('Exiting gym_bridge')
     
 
     gym_bridge.destroy_node()
-    rclpy.shutdown()
+    rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

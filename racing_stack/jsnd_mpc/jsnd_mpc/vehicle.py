@@ -75,6 +75,21 @@ def _number(key, value, lo, hi):
     return float(value)
 
 
+def vesc_forward_limit(config):
+    """Convert the driver's configured forward eRPM ceiling to m/s."""
+    params = _mapping(Path(config))['vesc/**']['ros__parameters']
+    gain = params['speed_to_erpm_gain']
+    offset = params['speed_to_erpm_offset']
+    maximum = params['speed_max']
+    if (not all(type(v) in (float, int) and math.isfinite(v) for v in (gain, offset, maximum))
+            or gain <= 0 or maximum <= 0 or maximum <= offset):
+        raise ValueError('Invalid VESC forward speed calibration')
+    limit = (maximum - offset) / gain
+    if not math.isfinite(limit) or limit <= 0:
+        raise ValueError('Invalid VESC forward speed limit')
+    return limit
+
+
 def load_vehicle(profile='sim', calibration_file='', stack_config=None,
                  config_dir=None):
     """Read installed config directories or use the source tree in offline tests."""

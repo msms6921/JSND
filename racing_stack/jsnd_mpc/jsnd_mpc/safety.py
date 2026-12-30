@@ -138,22 +138,45 @@ class StatePair:
 class Deadline:
     """One worker slot. Expired results are always discarded, never queued."""
 
-    def __init__(self, timeout):
+    def __init__(self, timeout, fallback_grace=0.):
         self.timeout = timeout
+        self.fallback_grace = fallback_grace
+        self.allow_fallback = False
+        self.fallback_retry = False
         self.future = None
         self.valid = False
 
-    def submit(self, executor, function, *args):
+    @property
+    def fallback_deadline(self):
+        return self.start+self.timeout+(self.fallback_grace if self.allow_fallback else 0.)
+
+    def submit(self, executor, function, *args, allow_fallback=False):
         if self.future is not None:
             raise RuntimeError('solver still busy')
         self.start = monotonic()
+        self.retried = False
+        self.allow_fallback = allow_fallback and self.fallback_grace > 0.
+        self.fallback_retry = False
+        self.valid = True
+        self.future = executor.submit(function, *args)
+
+    def retry(self, executor, function, *args, fallback=False):
+        """Replace a discarded result once, measured from the original tick."""
+        if self.future is not None or self.valid or self.retried:
+            raise RuntimeError('no retry slot')
+        limit = self.fallback_deadline if fallback else self.start+self.timeout
+        if (fallback and not self.allow_fallback) or monotonic() >= limit:
+            raise TimeoutError('watchdog timeout')
+        self.retried = True
+        self.allow_fallback = fallback
+        self.fallback_retry = fallback
         self.valid = True
         self.future = executor.submit(function, *args)
 
     def poll(self):
         if self.future is None:
             return None
-        if self.valid and monotonic()-self.start >= self.timeout:
+        if self.valid and monotonic() >= self.fallback_deadline:
             self.valid = False
             raise TimeoutError('watchdog timeout')
         if not self.future.done():

@@ -44,8 +44,10 @@ class Solver {
   }
 
   bool rollout(Trajectory& t, const State& x0, const Vector& request,
-               const Input& previous, bool stabilize=false) const {
+               const Input& previous, bool stabilize=false, const Reference* guide=nullptr,
+               double lookahead=0., double merge_speed=0.) const {
     State x=x0;
+    double distance=0.;
     t.states.row(0)=x;
     t.peak=0;
     const double radius=friction*p.mu*9.81;
@@ -64,6 +66,16 @@ class Solver {
       }
       if (lo>hi || left>right) return false;
       Input demand=request.segment<2>(3*i);
+      if (guide) {
+        const auto target=sample(*guide,distance+lookahead);
+        const double dx=target[0]-x[0], dy=target[1]-x[1];
+        const double forward=std::cos(x[2])*dx+std::sin(x[2])*dy;
+        const double lateral=-std::sin(x[2])*dx+std::cos(x[2])*dy;
+        if (forward<=0.) return false;
+        const double angle=std::atan2(2.*(p.lf+p.lr)*lateral, dx*dx+dy*dy);
+        const double cap=std::min(merge_speed,sample(*guide,distance)[3]);
+        demand << (cap-x[3])/std::max(.18,h), (angle-x[6])/std::max(.12,h);
+      }
       // Stabilize the nonlinear rollout around the multiple-shooting solution.
       // The first move is unchanged. Future controls correct integration drift
       // using only predicted state errors in the QP vehicle frame.
@@ -92,6 +104,7 @@ class Solver {
       t.peak=std::max(t.peak,std::hypot(u[0],ay)/radius);
       t.controls.segment<2>(2*i)=u;
       t.states.row(i+1)=next;
+      if (guide) distance+=(next.head<2>()-x.head<2>()).norm();
       x=next;
     }
     t.peak=std::max(t.peak,lateral_accel(x)/radius);
@@ -111,6 +124,10 @@ class Solver {
   }
   double body(double angle) const {
     return half_width*std::abs(std::cos(angle))+half_length*std::abs(std::sin(angle));
+  }
+  double clearance(const State& x, const Point& r) const {
+    const double lateral=(x[1]-r[1])*std::cos(r[2])-(x[0]-r[0])*std::sin(r[2]);
+    return std::min(r[6]-lateral,r[7]+lateral)-body(x[2]-r[2]);
   }
 
   // Linearize the spatial contour and lag at the shifted progress guess.
@@ -212,7 +229,8 @@ class Solver {
       ocp(p,dt,substep) {}
 #undef CFG
 #undef VEH
-  auto solve(const State& x0,const Matrix& data,const Input& previous,const Vector& warm,double budget_s) {
+  Reference prepare(const State& x0,const Matrix& data,const Input& previous,
+                    const Vector& warm,double budget_s) {
     if(!(budget_s>0)) throw std::runtime_error("solver timeout");
     deadline=Clock::now()+std::chrono::duration_cast<Clock::duration>(
         std::chrono::duration<double>(budget_s));
@@ -226,6 +244,72 @@ class Solver {
        (path.col(5).tail(path.rows()-1)-path.col(5).head(path.rows()-1)).minCoeff()<=0 ||
        path.col(3).minCoeff()<0 || path.rightCols(2).minCoeff()<=0)
       throw std::invalid_argument("invalid arc or track bounds");
+    return path;
+  }
+
+  // Evaluate a time-shifted plan independently of the failed QP. No QP
+  // state, old position, path projection or previously computed cost is reused.
+  auto assess(const State& x0,const Matrix& data,const Input& previous,
+              const Vector& warm,double budget_s) {
+    const Reference path=prepare(x0,data,previous,warm,budget_s);
+    Trajectory result(n);
+    Vector req=warm, arcs(n+1);
+    Matrix ref(n+1,5);
+    double margin;
+    if (!rollout(result,x0,req,previous))
+      throw std::domain_error("fallback dynamics");
+    double distance=0.;
+    for(int i=0;i<n;++i) {
+      if(result.controls[2*i]>0.) throw std::domain_error("fallback acceleration");
+      // Measure progress from this rollout, never from the old virtual speed.
+      const double ds=(result.states.row(i+1).head<2>()-result.states.row(i).head<2>()).norm();
+      distance+=ds;
+      req[3*i+2]=ds/dt[i];
+    }
+    const double end=path(path.rows()-1,5);
+    if(distance>=end) throw std::domain_error("fallback beyond path");
+    evaluate(result,previous,path,end,req,arcs,ref,margin);
+    check_time();
+    if(!(margin>=0.) || !std::isfinite(result.cost) ||
+       (result.states.col(3).array()>ref.col(3).array()+1e-7).any())
+      throw std::domain_error("fallback track or speed limit");
+    return std::make_tuple(result.controls,result.states,result.cost,result.peak,arcs,ref,margin,0);
+  }
+
+  // Try a low-speed steer back toward the reference. It can start with a
+  // negative track margin, but must recover clearance. The caller also checks
+  // the entire re-integrated footprint against the current occupancy grid.
+  auto reenter_boundary(const State& x0,const Matrix& data,const Input& previous,
+                        double lookahead,double merge_speed,double budget_s) {
+    Vector req=Vector::Zero(3*n), arcs(n+1);
+    const Reference path=prepare(x0,data,previous,req,budget_s);
+    const double end=path(path.rows()-1,5);
+    Trajectory result(n);
+    Matrix ref(n+1,5);
+    double margin, distance=0.;
+    if (!rollout(result,x0,req,previous,false,&path,lookahead,merge_speed))
+      throw std::domain_error("boundary re-entry dynamics");
+    for (int i=0; i<n; ++i) {
+      const double ds=(result.states.row(i+1).head<2>()-result.states.row(i).head<2>()).norm();
+      distance+=ds;
+      req[3*i+2]=ds/dt[i];
+    }
+    if (distance<=.01 || distance>=end)
+      throw std::domain_error("boundary re-entry progress");
+    evaluate(result,previous,path,end,req,arcs,ref,margin);
+    check_time();
+    const double start_margin=clearance(x0,sample(path,0.));
+    const double final_margin=clearance(result.states.row(n),sample(path,arcs[n]));
+    const double worst_allowed=start_margin<0. ? start_margin-.015 : 0.;
+    const double final_required=std::min(0.,start_margin+.015);
+    if (!(margin>=worst_allowed && final_margin>=final_required && std::isfinite(result.cost)))
+      throw std::domain_error("boundary re-entry does not improve clearance");
+    return std::make_tuple(result.controls,result.states,result.cost,result.peak,arcs,ref,margin,0);
+  }
+
+  auto solve(const State& x0,const Matrix& data,const Input& previous,const Vector& warm,double budget_s) {
+    const Reference path=prepare(x0,data,previous,warm,budget_s);
+    const double end=path(path.rows()-1,5);
     Trajectory seed(n), result(n);
     Vector guess=warm;
     if(!rollout(seed,x0,guess,previous)) {
@@ -233,9 +317,7 @@ class Solver {
       if(!rollout(seed,x0,guess,previous)) throw std::runtime_error("infeasible initial state");
     }
     // Reject an invalid initial footprint before asking HPIPM to merge.
-    const Point r0=sample(path,0.);
-    double d0=std::cos(r0[2])*(x0[1]-r0[1])-std::sin(r0[2])*(x0[0]-r0[0]);
-    if(std::min(r0[6]-d0,r0[7]+d0)<body(x0[2]-r0[2]))
+    if(clearance(x0,sample(path,0.))<0.)
       throw std::runtime_error("initial track boundary violation");
     Vector req(3*n);
     Trajectory best(n);
@@ -293,5 +375,7 @@ class Solver {
 PYBIND11_MODULE(_jsnd_mpcc, m) {
   py::class_<jsnd::Solver>(m,"Solver")
     .def(py::init<const py::object&,const py::dict&,const jsnd::Vector&>())
+    .def("reenter_boundary",&jsnd::Solver::reenter_boundary,py::call_guard<py::gil_scoped_release>())
+    .def("assess",&jsnd::Solver::assess,py::call_guard<py::gil_scoped_release>())
     .def("solve",&jsnd::Solver::solve,py::call_guard<py::gil_scoped_release>());
 }

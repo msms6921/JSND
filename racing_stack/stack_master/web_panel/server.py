@@ -26,6 +26,7 @@ import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote, urlparse, parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +37,7 @@ if os.path.basename(WS_DIR) == 'src':
     WS_DIR = os.path.dirname(WS_DIR)
 ROS_SETUP = '/opt/ros/jazzy/setup.bash'
 WS_SETUP = os.path.join(WS_DIR, 'install', 'setup.bash')
+CAR_PROFILE = Path(STACK_MASTER).parent / 'cyclonedds.xml'
 
 NAME_RE = re.compile(r'^[A-Za-z0-9_\-]{1,64}$')
 FILE_RE = re.compile(r'^[A-Za-z0-9_\-.]{1,128}\.png$')
@@ -271,6 +273,19 @@ class Runner:
 RUNNER = Runner()
 
 
+def car_ros_env():
+    """Match stack_environment.launch.py for ROS tools run outside ros2 launch."""
+    if not CAR_PROFILE.is_file():
+        raise RuntimeError(f'차량 통신 설정 파일을 찾을 수 없습니다: {CAR_PROFILE}')
+    env = os.environ.copy()
+    for key in ('ROS_LOCALHOST_ONLY', 'ROS_DISCOVERY_SERVER', 'FASTRTPS_DEFAULT_PROFILES_FILE',
+                'FASTDDS_DEFAULT_PROFILES_FILE'):
+        env.pop(key, None)
+    env.update(RMW_IMPLEMENTATION='rmw_cyclonedds_cpp', ROS_DOMAIN_ID='173',
+               ROS_AUTOMATIC_DISCOVERY_RANGE='SUBNET', CYCLONEDDS_URI=CAR_PROFILE.as_uri())
+    return env
+
+
 def save_map():
     """Publish /goal_pose once — what finish_map.py waits for (RViz 2D Goal Pose)."""
     if not (RUNNER.running() and RUNNER.info and RUNNER.info['job'] == 'mapping'):
@@ -279,9 +294,17 @@ def save_map():
               'geometry_msgs/msg/PoseStamped "{header: {frame_id: map}}"') % (
         shlex.quote(ROS_SETUP), shlex.quote(WS_SETUP))
     RUNNER._append('[맵 저장] /goal_pose 발행…')
-    r = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30)
-    if r.returncode != 0:
-        raise RuntimeError('/goal_pose 발행 실패: ' + (r.stderr or r.stdout).strip()[-300:])
+    try:
+        r = subprocess.run(['bash', '-c', script], env=car_ros_env(),
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode == 124:
+            raise RuntimeError('저장 신호가 시간 내에 전달되지 않았습니다')
+        if r.returncode != 0:
+            raise RuntimeError('/goal_pose 발행 실패: ' + (r.stderr or r.stdout).strip()[-300:])
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        message = f'맵 저장 요청 실패. 매핑을 종료하지 말고 다시 시도하세요. {exc}'
+        RUNNER._append(message)
+        raise RuntimeError(message) from exc
     RUNNER._append('[맵 저장] 발행 완료 — finish_map 로그를 확인하세요')
 
 
@@ -525,13 +548,16 @@ def live_apply(node, items):
         shlex.quote(ROS_SETUP), shlex.quote(WS_SETUP), shlex.quote(os.path.join(HERE, 'live_param_set.py')),
         shlex.quote(node), shlex.quote(json.dumps(items)))
     try:
-        r = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(['bash', '-c', script], env=car_ros_env(),
+                           capture_output=True, text=True, timeout=30)
         line = [l for l in r.stdout.splitlines() if l.startswith('[')]
         out = json.loads(line[-1]) if line else [
             {'name': n, 'ok': False, 'msg': (r.stderr.strip().splitlines() or ['실행 실패'])[-1][-200:]}
             for n, _ in items]
     except subprocess.TimeoutExpired:
         out = [{'name': n, 'ok': False, 'msg': 'timeout'} for n, _ in items]
+    except RuntimeError as exc:
+        out = [{'name': n, 'ok': False, 'msg': str(exc)} for n, _ in items]
     for (n, v), o in zip(items, out):
         o['value'] = v
         RUNNER._append('[실시간 적용] /%s %s=%s -> %s' % (

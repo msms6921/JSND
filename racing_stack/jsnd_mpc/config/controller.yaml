@@ -1,14 +1,15 @@
 # SIM commissioning assumptions, SI. First interval and command hold = 1 / hz.
-hz: 50
-horizon: 25
+hz: 40
+horizon: 20          # 1.475 s with the grid below
 near_steps: 9
 far_dt: 0.10
 dt: 0.05
 max_step: 0.004      # RK4 maximum internal step [s]
 margin: 0.05         # additional clearance beyond the vehicle outline [m]
-timeout_ms: 16       # includes reference generation and optimization
+timeout_ms: 20       # includes reference generation and optimization
 odom_age: 0.10       # s
 strategy_age: 0.20   # s
+path_update_tolerance_m: 0.30  # max reference shift while a solve is running
 max_offset: 0.50     # m, start guarded re-entry at this local path distance
 max_projection_jump: 0.50  # m, discontinuous reference, not drift
 recovery_limit: 1.20      # m, reject distant paths at or above this distance
@@ -23,10 +24,17 @@ max_segment: 1.0     # m
 braking: 2.0         # m/s², reference envelope
 static_reaction_s: 0.15  # planner period (100 ms) + assumed transport/actuation reserve (50 ms)
 static_min_lookahead_m: 1.50  # retain near-field checks during braking
-speed_max: null      # no extra SIM cap. Set a positive m/s value to limit MPCC.
+speed_max: null      # no extra MPCC cap. A positive m/s limit applies to CAR and SIM.
+car_speed_max: 1.2   # m/s, CAR target speed only. Measured overshoot can still brake.
+# CAR GB_TRACK only. Fitted from servo echo, wheel odometry and corrected IMU.
+steering_response_delay_s: 0.070  # effective VESC-echo delay with a held command between echoes
+steering_response_gain: 1.21  # scale on tan(commanded angle)
+steering_response_yaw_bias_radps: 0.035
+steering_response_min_mps: 0.75  # taper in above this speed
+steering_response_max_mps: 1.50  # taper out below this speed
 track_lateral_accel: 3.5  # m/s², closed racing line curvature budget
 track_accel: 1.0           # m/s², forward reference acceleration over distance
-track_speed_lead: 0.50     # m/s above current vx to allow Gym to accelerate
+track_speed_lead: 0.50     # reference speed lead and CAR launch allowance [m/s]
 overtake_lateral_accel: 2.0  # m/s², curvature speed envelope for planner splines
 overtake_rate: 2.0           # rad/s, reserve room to unwind at Gym steering limit
 overtake_steer_ticks: 3      # Gym target window during rapid steering reversals

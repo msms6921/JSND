@@ -2,7 +2,7 @@
 <package format="3">
   <name>jsnd_mpc</name>
   <version>0.1.0</version>
-  <description>SIM-only dynamic bicycle MPCC with acados SQP-RTI for JSND</description>
+  <description>Dynamic bicycle MPCC with acados SQP-RTI for JSND</description>
   <maintainer email="jeongsangryu@gmail.com">HMCL</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -18,6 +18,7 @@
   <exec_depend>ackermann_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>vesc_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
