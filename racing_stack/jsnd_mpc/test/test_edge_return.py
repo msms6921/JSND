@@ -32,7 +32,7 @@ def state(y, yaw=0., steer=0.):
 
 def test_regular_corridor_is_unchanged(car):
     out = car.run(state(0.), corridor(), recovery_map=walls(.45))
-    assert not out['at_edge'] and out['reference'][0, 3] == pytest.approx(car.target_max)
+    assert not out['at_edge'] and out['reference'][0, 3] == pytest.approx(min(2., car.target_max))   # path speed
 
 
 @pytest.mark.parametrize('y', [.15, .21, .23])

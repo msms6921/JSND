@@ -332,7 +332,10 @@ def test_hardware_uses_continuous_servo_and_bounded_speed():
     assert out['reference'][:, 3].max() <= ctrl.cfg['car_speed_max']+1e-8
     ctrl.reset()
     z[3] = ctrl.cfg['car_speed_max']
-    out = ctrl.run(z, straight())
+    fast = straight()
+    for wp in fast.local_wpnts:
+        wp.vx_mps = z[3]+1.
+    out = ctrl.run(z, fast)
     assert out['reference'][:, 3].max() == pytest.approx(ctrl.cfg['car_speed_max'])
     ctrl.reset()
     z[3] = ctrl.cfg['car_speed_max']+.2

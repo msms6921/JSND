@@ -26,7 +26,7 @@ braking: 2.0         # m/s², reference envelope
 static_reaction_s: 0.15  # planner period (100 ms) + assumed transport/actuation reserve (50 ms)
 static_min_lookahead_m: 1.50  # retain near-field checks during braking
 speed_max: null      # no extra MPCC cap. A positive m/s limit applies to CAR and SIM.
-car_speed_max: 2.0   # m/s, CAR target speed only. Measured overshoot can still brake.
+car_speed_max: 2.5   # m/s, CAR target speed only. Measured overshoot can still brake.
 track_lateral_accel: 3.5  # m/s², closed racing line curvature budget
 car_launch_speed: 0.9     # m/s, CAR command while pulling away. At 0.5 the motor stalls and restarts.
 car_speed_lead: 0.35      # m/s, CAR command above measured speed while accelerating
