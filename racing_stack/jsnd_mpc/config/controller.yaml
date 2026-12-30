@@ -5,64 +5,63 @@ near_steps: 9
 far_dt: 0.10
 dt: 0.05
 max_step: 0.004      # RK4 maximum internal step [s]
-margin: 0.05         # additional clearance beyond the vehicle outline [m]
+margin: 0.05  # 차량 외곽에 추가하는 안전 여유 [m]
 timeout_ms: 20       # includes reference generation and optimization
 odom_age: 0.10       # s
 strategy_age: 0.20   # s
-max_offset: 0.50     # m, start guarded re-entry at this local path distance
-max_projection_jump: 0.50  # m, discontinuous reference, not drift
-recovery_limit: 1.20      # m, reject distant paths at or above this distance
-recovery_exit: 0.10       # m, return to regular tracking below this error
-recovery_exit_heading: 0.20  # rad, also require alignment before accelerating
-recovery_heading: 1.05    # rad, max heading error to forward path tangent
-recovery_speed: 0.55      # m/s, additional cap, never raise a local limit
-edge_slack: 0.08      # m, side clearance beyond margin below which speed is reduced
-edge_speed: 1.0       # m/s, return speed once the margin itself is used up
+max_offset: 0.50  # 차량이 기준 경로에서 이 거리 이상 벗어나면 복귀 제어 시작 [m]
+max_projection_jump: 0.50  # 연속된 경로 투영점이 이 거리 이상 갑자기 이동하면 경로를 거부 [m]
+recovery_limit: 1.20  # 차량에서 기준 경로까지의 거리가 이 값 이상이면 경로를 거부 [m]
+recovery_exit: 0.10  # 기준 경로와의 거리가 이 값 이하이면 일반 추종 복귀 조건을 충족 [m]
+recovery_exit_heading: 0.20  # 일반 추종으로 복귀하기 위한 진행 방향 오차 상한 [rad]
+recovery_heading: 1.05  # 경로 복귀를 허용하는 차량 방향과 경로 접선 방향의 최대 오차 [rad]
+recovery_speed: 0.55  # 경로 복귀 중 추가 속도 상한 [m/s]. 경로의 더 낮은 상한을 우선 적용
+edge_slack: 0.08  # 차량 외곽과 안전 여유를 빼고 남은 측면 공간이 이 값보다 작으면 감속 [m]
+edge_speed: 1.0  # 트랙 가장자리에서 안전 여유를 확보할 수 없을 때 적용하는 복귀 목표 속도 [m/s]
 recovery_steer: 0.32      # rad, reserve steering margin for Gym lag
 recovery_rate: 1.20       # rad/s, can unwind to zero rate in a single tick
 recovery_heading_weight: 10.0  # reduce overshoot while merging [per rad²]
 max_segment: 1.0     # m
-braking: 2.0         # m/s², reference envelope
-static_reaction_s: 0.15  # planner period (100 ms) + assumed transport/actuation reserve (50 ms)
-static_min_lookahead_m: 1.50  # retain near-field checks during braking
-speed_max: null      # no extra MPCC cap. A positive m/s limit applies to CAR and SIM.
-car_speed_max: 3.5   # m/s, CAR target speed only. Measured overshoot can still brake.
-track_lateral_accel: 3.0  # m/s², closed racing line curvature budget. 3.5 up to 2.5 m/s; lower for faster straights.
-car_launch_speed: 0.9     # m/s, CAR command while pulling away. At 0.5 the motor stalls and restarts.
-car_speed_lead: 0.35      # m/s, CAR command above measured speed while accelerating
+braking: 10.0  # 2기준 경로의 감속 속도 프로파일을 계산할 때 쓰는 감속도 [m/s²]
+static_reaction_s: 0.15  # 정적 장애물 검사에 쓰는 반응 시간 [s]. 플래너 주기 100 ms와 전달·구동 여유 50 ms를 합한 값
+static_min_lookahead_m: 1.50  # 감속 중에도 정적 장애물을 확인하는 최소 전방 거리 [m]
+speed_max: null  # 실차·시뮬레이터 공통 MPCC 속도 상한 [m/s]. null이면 별도 상한 없이 차량 모델의 상한 사용
+car_speed_max: 10  # 6 실차 목표 속도 상한 [m/s]. 실측 속도가 이 값을 넘어도 감속 가능
+track_lateral_accel: 10.0  # 6레이싱 라인의 곡률에 따라 코너 속도를 제한하는 횡가속도 상한 [m/s²]
+car_launch_speed: 0.9  # 실차 출발 구간의 속도 명령 기준 [m/s]. 0.5 m/s에서는 모터가 멈췄다가 다시 출발한 사례가 있음
+car_speed_lead: 0.35  # 실차 가속 시 실측 속도보다 높게 줄 수 있는 목표 속도 여유 [m/s]
 steer_delay: 0.12         # s, CAR state stamp until a new steering command turns the car
-track_accel: 1.0           # m/s², forward reference acceleration over distance
-track_speed_lead: 0.50     # reference speed lead and CAR launch allowance [m/s]
-overtake_lateral_accel: 2.0  # m/s², curvature speed envelope for planner splines
+track_accel: 1.0  # 레이싱 라인을 따라 목표 속도를 높일 때 적용하는 기준 가속도 [m/s²]
+track_speed_lead: 0.50  # 기준 속도가 실측 속도보다 앞설 수 있는 여유이자 실차 출발 명령의 기준값 [m/s]
+overtake_lateral_accel: 2.0  # 회피 스플라인의 곡률에 따라 속도를 제한하는 횡가속도 상한 [m/s²]
 overtake_rate: 2.0           # rad/s, reserve room to unwind at Gym steering limit
 overtake_steer_ticks: 3      # Gym target window during rapid steering reversals
 steer_max: 0.34      # rad
 rate_max: 3.2        # rad/s
-accel_min: -3.0      # m/s²
-accel_max: 2.0       # m/s²
-delta_accel: 1.0     # m/s² per control cycle, first input
+accel_min: -3.0  # 솔버가 허용하는 가속도의 하한 [m/s²]. 음수는 감속
+accel_max: 4.0  # 2솔버가 허용하는 가속도의 상한 [m/s²]
+delta_accel: 1.0  # 직전 적용 입력 대비 첫 가속도 입력의 최대 변화량 [제어 주기당 m/s²]
 delta_rate: 1.2      # rad/s per control cycle, first input
 friction: 1.0        # fraction of mu*g allowed at shooting nodes
-# Quadratic cost weights (per squared SI unit), terminal multiplier
-lag: 80.0
-contour: 55.0
+# 제곱 오차 비용의 가중치(단위는 SI 기준)와 마지막 예측점 비용 배율
+lag: 80.0  # 기준 경로 진행 방향의 위치 오차에 부과하는 비용 가중치
+contour: 55.0  # 기준 경로에서 좌우로 벗어난 거리 오차에 부과하는 비용 가중치
 progress: 0.8        # reward per metre of virtual progress
 coupling: 4.0        # penalize divergence of progress rate and vx
 heading: 3.5
-speed: 5.0
-accel: 0.035
+speed: 10.0  # 5 기준 속도와 예측 속도의 차이에 부과하는 비용 가중치
+accel: 0.035  # 가속도 입력 크기에 부과하는 비용 가중치
 steer_rate: 0.045
-accel_change: 0.04
+accel_change: 0.04  # 가속도 입력 변화에 부과하는 비용 가중치
 rate_change: 0.045
 # CAR on the racing line only. Avoidance, recovery and edge return keep the
 # weights above. Higher is smoother but cuts further off the line.
 car_steer_rate: 2.0
 car_rate_change: 0.4
-# An object appears on the avoidance path: slow down on the old path while the
-# planner looks for a new one, instead of stopping at once.
-blocked_hold_s: 3.0       # s, longest time on the old path
-blocked_gap: 1.00         # m, car centre to the near edge of the object when stopped
-blocked_decel: 0.6        # m/s², gentle. Assumed, the braking distance is not measured yet.
-blocked_width: 0.10       # m, free gap beside the car body, below this an object blocks the path
-resume_clear_s: 0.30      # s, the way must stay free this long before the car starts by itself
+# 회피 경로가 막히면 플래너가 새 경로를 찾는 동안 기존 경로에서 서서히 감속한다.
+blocked_hold_s: 3.0  # 정적 장애물이 경로를 막았을 때 기존 경로를 유지하는 최대 시간 [s]
+blocked_gap: 1.00  # 장애물 앞 정지 목표에서 차량 중심부터 장애물의 가까운 가장자리까지의 거리 [m]
+blocked_decel: 0.6  # 막힌 경로에서 서서히 속도를 낮추는 데 사용하는 감속도 [m/s²]. 실측 제동거리 검증 전 가정값
+blocked_width: 0.10  # 차체 옆 빈 공간이 이 값보다 좁으면 장애물이 경로를 막은 것으로 판단 [m]
+resume_clear_s: 0.30  # 자동 재출발 전에 경로가 비어 있는 상태가 연속으로 유지되어야 하는 시간 [s]
 terminal: 4.0

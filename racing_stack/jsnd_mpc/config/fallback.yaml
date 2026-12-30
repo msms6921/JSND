@@ -1,5 +1,5 @@
-# Solver-failure handling only. The optimizer settings stay in controller.yaml.
-# Both limits are wall-clock seconds and are validated by tools/gym_fallback.py.
-continuation_s: 0.20   # reuse the last accepted plan, rechecked every time
-soft_stop_s: 0.20      # then ramp down, never accelerating, before commanding zero
-soft_stop_decel: 2.5   # m/s²
+# 솔버 실패 시의 감속·정지 설정. 최적화 설정은 controller.yaml에 있다.
+# 두 시간 제한은 실제 경과 시간 [s] 기준이며, tools/gym_fallback.py에서 검증한다.
+continuation_s: 0.20  # 직전 승인 경로를 재검사하며 이어서 주행할 수 있는 최대 시간 [s]
+soft_stop_s: 0.20  # 이어서 주행할 수 없으면 가속 없이 감속한 뒤 0 속도 명령을 내리기까지의 최대 시간 [s]
+soft_stop_decel: 2.5  # 완만한 정지 단계에 적용하는 감속도 [m/s²]
