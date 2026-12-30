@@ -24,8 +24,9 @@ def case():
     strategy = SimpleNamespace(state='GB_TRACK', local_wpnts=pts)
     ctrl.run(z, strategy, recovery_map=grid)
     ctrl.last.fill(0.)
-    ctrl.solver = SimpleNamespace(solve=Mock(side_effect=RuntimeError(QP)),
-                                  assess=Mock(wraps=ctrl.solver.assess))
+    # The racing line and the track edge use different weights.
+    ctrl.solver = ctrl.line_solver = SimpleNamespace(solve=Mock(side_effect=RuntimeError(QP)),
+                                                     assess=Mock(wraps=ctrl.line_solver.assess))
     return ctrl, grid, z, strategy
 
 
@@ -61,6 +62,7 @@ def test_no_replay_on_hard_fault_or_invalid_candidate(case, reason):
     elif reason == 'boundary':
         for w in strategy.local_wpnts:
             w.d_left = .1
+        z[1] = .2   # deeper than the bounded return from the track edge
     elif reason in ('timeout', 'infeasible'):
         expected = 'solver timeout' if reason == 'timeout' else 'infeasible initial state'
         ctrl.solver.solve.side_effect = RuntimeError(expected)

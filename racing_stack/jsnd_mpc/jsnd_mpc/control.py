@@ -1,6 +1,6 @@
 """ROS-independent control cycle and platform command adapters."""
 from copy import copy
-from math import hypot, isfinite
+from math import cos, hypot, isfinite, sin
 from pathlib import Path
 from time import monotonic
 
@@ -15,6 +15,11 @@ from .vehicle import load_vehicle, vesc_forward_limit
 STEERING_RESPONSE = ('steering_response_delay_s', 'steering_response_gain',
                      'steering_response_yaw_bias_radps', 'steering_response_min_mps',
                      'steering_response_max_mps')
+# Return from the track edge: extra corridor for the predicted overshoot, how
+# deep the margin may be violated, and where the regular corridor resumes [m].
+EDGE_ROOM, EDGE_MAX, EDGE_HOLD, EDGE_END = .10, .25, 1., 2.
+STALL_SPEED, COAST = .30, -.5   # m/s, m/s²: CAR launch range, mild deceleration
+EDGE_TICKS = 20   # solves with the wider corridor after the margin made one infeasible
 
 
 def settings(vehicle, directory=None):
@@ -36,6 +41,7 @@ def settings(vehicle, directory=None):
             or type(c['near_steps']) is not int or not 0 < c['near_steps'] < c['horizon']-1
             or not c['dt'] <= c['far_dt'] <= .2
             or c['timeout_ms'] >= 1000/c['hz'] or c['friction'] > 1
+            or c['steer_delay'] > .2 or c['car_launch_speed'] > 1.5 or c['car_speed_lead'] > .5
             or max(c['strategy_age'], c['odom_age']) > 0.5):
         raise ValueError('invalid MPCC settings or timeout exceeds control period')
     delay, gain, bias, low, high = (c.get(k, default) for k, default in
@@ -49,6 +55,7 @@ def settings(vehicle, directory=None):
         c[key] = min(c[key], cap)
     c['accel_min'] = max(c['accel_min'], -vehicle.a_max)
     c['recovery_speed'] = min(c['recovery_speed'], c['speed_max'])
+    c['edge_speed'] = min(c['edge_speed'], c['speed_max'])
     c['overtake_rate'] = min(c['overtake_rate'], c['rate_max'])
     c['recovery_steer'] = min(c['recovery_steer'], c['steer_max'])
     c['recovery_rate'] = min(c['recovery_rate'], c['rate_max'], c['delta_rate'])
@@ -120,12 +127,14 @@ class Control:
         self.times = np.full(c['horizon'], c['far_dt'], dtype=float)
         self.times[1:1+c['near_steps']] = c['dt']
         self.times[0] = 1./c['hz']
-        self.ref = Reference(**{k: c[k] for k in (
-            'max_offset', 'max_segment', 'braking', 'max_projection_jump',
-            'recovery_limit', 'recovery_exit', 'recovery_heading', 'recovery_exit_heading',
-            'recovery_speed', 'overtake_lateral_accel', 'track_lateral_accel',
-            'track_accel', 'track_speed_lead')})
+        self.ref = self.new_reference()
+        self.edge_return = True   # False restores the immediate stop (comparisons only)
+        self.edge_ticks = 0       # survives reset(), or a stopped car would never leave
+        self.returning = False    # hold the edge speed until settled on the line again
         self.solver = Solver(vehicle, c, self.times)
+        # The regular weights answer centimetre localization noise with steering.
+        self.line_solver = Solver(vehicle, dict(c, steer_rate=c['car_steer_rate'],
+                                                rate_change=c['car_rate_change']), self.times) if hardware else None
         # Preallocate the same OCP with a tighter rate bound. A delayed wheel
         # reaching its stop can otherwise invalidate the next input slew bound.
         self.overtake_solver = Solver(vehicle, dict(c, rate_max=c['overtake_rate']), self.times)
@@ -135,6 +144,91 @@ class Control:
                         heading=c['recovery_heading_weight'])
         self.recovery_solver = Solver(vehicle, recovery, self.times)
         self.reset()
+
+    def new_reference(self):
+        return Reference(**{k: self.cfg[k] for k in (
+            'max_offset', 'max_segment', 'braking', 'max_projection_jump',
+            'recovery_limit', 'recovery_exit', 'recovery_heading', 'recovery_exit_heading',
+            'recovery_speed', 'overtake_lateral_accel', 'track_lateral_accel',
+            'track_accel', 'track_speed_lead')},
+            launch_speed=self.cfg['car_launch_speed'] if self.hardware else 0.)
+
+    def issue(self, z, u, cap, recovering, overtaking, speed_target, steer_target):
+        """Platform command (speed, steer, steer target) for one input. No state changes."""
+        c = self.cfg
+        limit = c['recovery_steer'] if recovering else c['steer_max']
+        if self.hardware:
+            h = self.times[0]
+            step = h*u[0]
+            base = z[3] if speed_target is None else speed_target
+            if u[0] > 0:
+                # The motor stalls below about 0.15 m/s if it is asked for a
+                # low speed. Skip the slow ramp and keep a clear speed error.
+                if z[3] < STALL_SPEED:
+                    base = max(base, c['track_speed_lead'])
+            elif u[0] > COAST:
+                # Give up the lead gradually, or each sign change is a jerk.
+                base = min(base, max(z[3], base-h*c['accel_max']))
+            else:
+                base = min(base, z[3])
+            ceiling = max(c['car_launch_speed'], z[3]+c['car_speed_lead']+step)
+            speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, cap)))
+            steer = float(np.clip(z[6]+h*u[1], -limit, limit))
+            return speed, steer, steer
+        if self.ackermann_targets:
+            h = self.times[0]
+            base = z[3] if speed_target is None else speed_target
+            if u[0] <= 0.:
+                base = min(base, z[3])
+            step = h*u[0]
+            ceiling = max(c['track_speed_lead'], z[3]+.10+step)
+            speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, cap)))
+            steer = float(np.clip(z[6]+h*u[1], -limit, limit))
+            return speed, steer, steer
+        limit = min(self.gym.steer_max, limit)
+        speed, target = gym_command(z, u, self.times[0], cap, limit, self.gym, accumulated=steer_target)
+        ticks = c['overtake_steer_ticks'] if overtaking else 1
+        target, steer = reachable_steer(z[6], target, self.steer_tick, limit, ticks)
+        return speed, steer, target
+
+    def side_slack(self, state, path, arc=0.):
+        """Distance [m] to the left and right corridor side beyond body and margin."""
+        x, y, yaw, left, right = (np.interp(arc, path[:, 5], path[:, j]) for j in (0, 1, 2, 6, 7))
+        offset = cos(yaw)*(state[1]-y)-sin(yaw)*(state[0]-x)
+        angle, m = state[2]-yaw, self.cfg['margin']
+        body = (.5*self.body_width+m)*abs(cos(angle))+(.5*self.body_length+m)*abs(sin(angle))
+        return np.array([left-offset-body, right+offset-body])
+
+    def _approach_edge(self, z):
+        """Slow down near the track edge and leave room to steer back.
+
+        The solver rejects any state inside the margin, although the car still
+        clears the wall. Widen the corridor, fading out ahead. The unmodified
+        occupancy grid then has to clear the vehicle outline.
+        """
+        c, path = self.cfg, self.ref.spatial
+        sides = self.side_slack(z, path)
+        slack = float(sides.min())
+        # Leaving the edge is not enough: the car still points across the track.
+        # Accelerate only once close to the line and aligned with it.
+        settled = (self.ref.offset <= c['recovery_exit']
+                   and self.ref.heading_error <= c['recovery_exit_heading'])
+        self.returning = slack < .5*c['edge_slack'] or self.edge_ticks > 0 or (self.returning and not settled)
+        if (not self.edge_return or slack < -EDGE_MAX
+                or (slack >= c['edge_slack'] and not self.returning)):
+            return slack, None
+        corridor = path.copy()
+        part = 0. if self.returning else max(0., slack)/c['edge_slack']
+        cap = c['edge_speed']+part*max(0., path[:, 3].max()-c['edge_speed'])
+        # Approach the lower cap at the reference deceleration, not in one step.
+        cap = max(cap, z[3]-2*c['braking']*self.times[0])
+        path[:, 3] = np.minimum(path[:, 3], cap)
+        fade = np.clip((EDGE_END-path[:, 5])/(EDGE_END-EDGE_HOLD), 0., 1.)
+        near = sides < c['edge_slack']
+        if self.edge_ticks:
+            near[:] = True
+        path[:, 6:8] += (np.maximum(0., -sides)+EDGE_ROOM)*near*fade[:, None]
+        return slack, corridor
 
     def reset(self, *, keep_recovery=False):
         recovering = keep_recovery and self.ref.recovering
@@ -187,16 +281,16 @@ class Control:
                 best = plan, age_ns
         return best
 
-    def _reenter_boundary(self, solver, z, grid, deadline):
+    def _reenter_boundary(self, solver, z, grid, deadline, corridor):
         c = self.cfg
         for lookahead in (.55, .85):
             remaining = deadline-monotonic()
             if remaining <= 0:
                 raise TimeoutError('solver timeout')
             try:
-                plan = solver.reenter_boundary(z, self.ref.spatial, self.last,
+                plan = solver.reenter_boundary(z, corridor, self.last,
                                                lookahead, c['recovery_speed'], remaining)
-                grid.check(plan[1], self.body_length+2*c['margin'], self.body_width+2*c['margin'])
+                grid.check(plan[1], self.body_length, self.body_width)
                 if self.ref.recovering:
                     self.ref.check_reentry(plan[1], self.p.wheelbase)
                 return plan
@@ -208,8 +302,8 @@ class Control:
         """Retain the measured-state path and stop checks before projecting ahead."""
         measured = self.ref.build(strategy, z, self.times, self.target_max,
                                   frenet, track_length, track)
-        if (not self.hardware or forecast is None or strategy.state != 'GB_TRACK'
-                or self.ref.recovering):
+        if (not self.hardware or forecast is None or
+                (strategy.state != 'GB_TRACK' and not forecast.fixed) or self.ref.recovering):
             return measured, measured, None
         prefix = forecast.states
         arc = np.r_[0., np.linalg.norm(np.diff(prefix[:, :2], axis=0), axis=1).cumsum()]
@@ -237,8 +331,20 @@ class Control:
         self.ref = projected
         return reference, measured, forecast
 
-    def run(self, z, strategy, frenet=None, track_length=None, recovery_map=None, track=None,
-            history=(), deadline=None, forecast=None, *, fallback_only=False):
+    def run(self, z, strategy, *args, **kwargs):
+        try:
+            result = self._run(z, strategy, *args, **kwargs)
+        except (RuntimeError, ValueError) as exc:
+            if self.edge_return and any(s in str(exc) for s in (
+                    'acados SQP_RTI status', 'track boundary violation', 'track too narrow',
+                    'footprint intersects', 'not returning from track edge')):
+                self.edge_ticks = EDGE_TICKS
+            raise
+        self.edge_ticks = max(0, self.edge_ticks-1)
+        return result
+
+    def _run(self, z, strategy, frenet=None, track_length=None, recovery_map=None, track=None,
+             history=(), deadline=None, forecast=None, *, fallback_only=False):
         start = monotonic()
         c = self.cfg
         if deadline is None:
@@ -252,6 +358,7 @@ class Control:
                                                           forecast if recovery_map is not None else None)
         advance_ns = None
         if forecast is not None:
+            recovery_map.check(forecast.states, self.body_length, self.body_width)
             z = forecast.states[-1]
             advance_ns = round(forecast.intervals.sum()*1e9)
         recovering = self.ref.recovering
@@ -261,6 +368,18 @@ class Control:
             solver = self.recovery_solver
         if recovering and recovery_map is None:
             raise ValueError('missing recovery map')
+        # The servo echo can sit exactly on a stop, or beyond the tighter
+        # recovery limit. Keep the first slew window compatible with the stop.
+        stop = c['recovery_steer'] if recovering else c['steer_max']
+        slack, corridor = self._approach_edge(z)
+        if self.edge_return:
+            z = z.copy()
+            z[6] = np.clip(z[6], -stop, stop)
+            h, slew = self.times[0], .99*c['delta_rate']   # never an empty window by rounding
+            self.last[1] = np.clip(self.last[1], (-stop-z[6])/h-slew, (stop-z[6])/h+slew)
+        if self.hardware and strategy.state == 'GB_TRACK' and not recovering and corridor is None:
+            solver = self.line_solver
+        clear = 0. if corridor is not None else 2*c['margin']
         path = self.ref.spatial
         kappa = np.interp(0., path[:, 5], path[:, 4])
         mode = strategy.state, recovering, forecast is not None
@@ -306,8 +425,9 @@ class Control:
             except RuntimeError as exc:
                 if recovery_map is None:
                     raise
-                if str(exc) in ('initial track boundary violation', 'predicted track boundary violation'):
-                    plan = self._reenter_boundary(solver, z, recovery_map, deadline)
+                if corridor is not None and str(exc) in (
+                        'initial track boundary violation', 'predicted track boundary violation'):
+                    plan = self._reenter_boundary(solver, z, recovery_map, deadline, corridor)
                     if plan is None:
                         raise
                     boundary_reentry = True
@@ -331,37 +451,24 @@ class Control:
             checked_states = np.vstack((forecast.states[:-1], states))
             intervals = np.r_[forecast.intervals, self.times]
         if recovery_map is not None:
-            recovery_map.check(checked_states, self.body_length+2*c['margin'],
-                               self.body_width+2*c['margin'])
+            recovery_map.check(checked_states, self.body_length+clear, self.body_width+clear)
+        elif corridor is not None:
+            raise ValueError('missing map at track edge')
+        if corridor is not None and slack < 0. and self.side_slack(states[-1], corridor, arc[-1]).min() <= slack:
+            raise RuntimeError('prediction not returning from track edge')
         if recovering:
             end_error = self.ref.check_reentry(states, self.p.wheelbase)
         first = inputs[:2].copy()
-        limit = c['recovery_steer'] if recovering else c['steer_max']
         speed_cap = min(ref[0, 3], measured_ref[0, 3]) if forecast is not None else ref[0, 3]
         if boundary_reentry:
-            # Follow the predicted braking rate when entering above merge speed.
             next_speed = z[3]+self.times[0]*min(0., first[0])
             speed_cap = min(speed_cap, max(c['recovery_speed'], next_speed))
+        speed, steer, self.steer_target = self.issue(
+            z, first, speed_cap, recovering, overtaking, self.speed_target, self.steer_target)
         if self.ackermann_targets:
-            # Use the same launch allowance as the reference. Keep the
-            # tighter wheel-speed tracking window once the car is moving.
-            h = self.times[0]
-            base = z[3] if self.speed_target is None else self.speed_target
-            if first[0] <= 0:
-                base = min(base, z[3])
-            step = h*first[0]
-            ceiling = max(c['track_speed_lead'], z[3]+.10+step)
-            speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, speed_cap)))
             self.speed_target = speed
-            self.steer_target = steer = float(np.clip(z[6]+h*first[1], -limit, limit))
-            if forecast is not None:
-                steer = forecast.command(steer)
-        else:
-            limit = min(self.gym.steer_max, limit)
-            speed, target = gym_command(z, first, self.times[0], speed_cap,
-                                        limit, self.gym, accumulated=self.steer_target)
-            ticks = c['overtake_steer_ticks'] if overtaking else 1
-            self.steer_target, steer = reachable_steer(z[6], target, self.steer_tick, limit, ticks)
+        if forecast is not None:
+            steer = forecast.command(steer)
         if monotonic() >= deadline:
             raise RuntimeError('cycle timeout')
         self.last = first.copy()  # pending residuals and mux history retain the issued input
@@ -374,6 +481,7 @@ class Control:
         warm[:-1] += np.diff(warm, axis=0)*(self.times[0]/self.times[:-1, None])
         return dict(speed=speed, steer=steer, steer_target=self.steer_target,
                     fallback_age_ns=fallback_age_ns, boundary_reentry=boundary_reentry,
+                    edge_slack_m=slack, at_edge=corridor is not None,
                     u=first, inputs=inputs.reshape(-1, 2),
                     recovering=recovering, offset_m=self.ref.offset, recovery_end_m=end_error,
                     states=states, reference=ref, measured_reference=measured_ref[0],

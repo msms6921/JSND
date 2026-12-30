@@ -266,27 +266,15 @@ def test_progress_reward_changes_optimal_virtual_speed():
     assert rates[1] > rates[0]
 
 
-@pytest.mark.parametrize('side', [-1., 1.])
-def test_near_boundary_keeps_moving_inward_on_free_map(side):
-    c = Control(load_vehicle('jsnd_car'), hardware=True)
-    grid = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
-    strategy = straight()
-    for w in strategy.local_wpnts:
-        w.d_left = w.d_right = .50
-    out = c.run(np.array([0., side*.35, 0., .8, 0., 0., 0.]), strategy, recovery_map=grid)
-    assert out['boundary_reentry']
-    assert 0. < out['speed'] <= .8
-    assert out['steer']*side < 0.
-    assert abs(out['states'][-1, 1]) < .35
-
-
-def test_boundary_reentry_requires_free_map_and_valid_bounds():
+@pytest.mark.parametrize('edge_return', [True, False])
+def test_track_boundary_overrides_recovery_even_with_free_map(edge_return):
     c = Control(P)
+    c.edge_return = edge_return
     grid = RecoveryMap(np.array([-2., -2.]), .05, np.zeros((90, 130), dtype=bool))
     strategy = straight()
     for w in strategy.local_wpnts:
-        w.d_left = 1.
-    grid.blocked[:] = True
+        # Too deep for the bounded return from the track edge (EDGE_MAX).
+        w.d_left = .8 if edge_return else 1.
     with pytest.raises(RuntimeError, match='initial track boundary'):
         c.run(np.array([0., 1., 0., 0., 0., 0., 0.]), strategy, recovery_map=grid)
     for w in strategy.local_wpnts:
@@ -324,10 +312,11 @@ def test_hardware_uses_continuous_servo_and_bounded_speed():
     for _ in range(16):
         result = ctrl.run(z, straight())
         speeds.append(result['speed'])
-    assert 0 < speeds[0] <= .04
+    # Skip the speeds at which the motor stalls, then ramp to the launch speed.
+    assert speeds[0] == pytest.approx(ctrl.cfg['track_speed_lead']+ctrl.cfg['accel_max']*ctrl.times[0], abs=.03)
     assert np.all(np.diff(speeds) <= ctrl.cfg['accel_max']*ctrl.times[0]+1e-8)
-    assert .22 < speeds[-1] == pytest.approx(ctrl.cfg['track_speed_lead'])
-    assert max(speeds) <= ctrl.cfg['track_speed_lead']
+    assert speeds[-1] == pytest.approx(ctrl.cfg['car_launch_speed'])
+    assert max(speeds) <= ctrl.cfg['car_launch_speed']+1e-8
     slow = straight()
     for wp in slow.local_wpnts:
         wp.vx_mps = .1
@@ -340,9 +329,16 @@ def test_hardware_uses_continuous_servo_and_bounded_speed():
     assert .5 < out['speed'] <= z[3] + ctrl.cfg['accel_max']*ctrl.times[0]
     assert out['steer'] == pytest.approx(ctrl.times[0]*out['u'][1])
     # The CAR cap limits the target. Measured overshoot must brake, not fault.
+    assert out['reference'][:, 3].max() <= ctrl.cfg['car_speed_max']+1e-8
+    ctrl.reset()
+    z[3] = ctrl.cfg['car_speed_max']
+    fast = straight()
+    for wp in fast.local_wpnts:
+        wp.vx_mps = z[3]+1.
+    out = ctrl.run(z, fast)
     assert out['reference'][:, 3].max() == pytest.approx(ctrl.cfg['car_speed_max'])
     ctrl.reset()
-    z[3] = 1.7
+    z[3] = ctrl.cfg['car_speed_max']+.2
     assert 0. < ctrl.run(z, straight())['speed'] <= ctrl.cfg['car_speed_max']
 
 

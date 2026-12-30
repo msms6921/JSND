@@ -4,6 +4,7 @@ from types import SimpleNamespace as Msg
 import numpy as np
 import pytest
 
+from jsnd_mpc.control import Control
 from jsnd_mpc.hardware import HardwareState
 from jsnd_mpc.control import settings
 from jsnd_mpc.vehicle import load_vehicle
@@ -88,7 +89,7 @@ def test_virtual_odom_and_servo_use_the_same_estimator():
 
 def test_delayed_steering_uses_only_received_commands():
     value = state()
-    cfg = settings(CAR)
+    cfg = dict(settings(CAR), steering_response_delay_s=.070)
     for ms, angle in ((-90, 0.), (-50, .12), (-10, -.10), (0, -.08), (10, .2)):
         value.add('servo', Msg(data=value.offset+value.gain*angle), NOW+ms*1_000_000)
     z = np.array([1., 2., 0., 1.1, 0., 0., -.08])
@@ -106,7 +107,7 @@ def test_delayed_steering_uses_only_received_commands():
 @pytest.mark.parametrize('invalid', ['gap', 'too_slow', 'stale', 'lock', 'reset'])
 def test_steering_forecast_requires_fresh_in_range_history(invalid):
     value = state()
-    cfg = settings(CAR)
+    cfg = dict(settings(CAR), steering_response_delay_s=.070)
     z = np.array([0., 0., 0., 1.1, 0., 0., 0.])
     angle = .33 if invalid == 'lock' else .1
     echoes = (-90, 0) if invalid == 'gap' else (-90, -60, -40, -20, 0)
@@ -118,3 +119,33 @@ def test_steering_forecast_requires_fresh_in_range_history(invalid):
         z[3] = .5
     t = NOW-26_000_000 if invalid == 'stale' else NOW
     assert value.steering_forecast(t, z, NOW, cfg, .025) is None
+
+
+def test_state_ahead_follows_the_commands_already_sent():
+    data = state()
+    data.delay = .12
+    z = np.array([0., 0., 0., 1., 0., 0., .2])
+    assert data.ahead(NOW, z)[-1][6] == .2     # no echo yet: hold the angle
+    data.echoes.extend([(NOW-200_000_000, 0.), (NOW, .2)])
+    out = data.ahead(NOW, z)
+    # The .2 rad command cannot have turned the car yet.
+    assert out[0] == pytest.approx(z)
+    assert out[-1][:3] == pytest.approx([.12, 0., 0.], abs=.002)
+    assert out[-1][6] == .2                    # the next command continues here
+    data.delay = 1e-4
+    assert data.ahead(NOW, z)[-1][:3] == pytest.approx(z[:3], abs=1e-3)
+
+
+def test_car_speed_command_at_launch_and_while_coasting():
+    ctrl = Control(CAR, hardware=True)
+    c, z = ctrl.cfg, np.zeros(7)
+
+    def speed(v, u, last, cap=5.):
+        z[3] = v
+        return ctrl.issue(z, np.array([u, 0.]), cap, False, False, last, None)[0]
+    assert speed(0., 2., None) > c['track_speed_lead']
+    assert speed(0., 2., None, cap=.2) == .2                      # never above a path cap
+    assert speed(.2, 2., .9) == pytest.approx(c['car_launch_speed'])
+    assert speed(.8, 2., 2.) <= .8+c['car_speed_lead']+.05+1e-9
+    assert 1. < speed(1., -.1, 1.2) < 1.2                         # mild: no jump
+    assert speed(1., -2., 1.2) < 1.                               # braking: at once

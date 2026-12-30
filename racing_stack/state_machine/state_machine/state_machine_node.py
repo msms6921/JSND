@@ -904,10 +904,11 @@ class StateMachine(Node):
     def _check_close_to_raceline_heading(self, threshold_deg=None) -> bool:
         cloest_wpnt_idx = int(self.cur_s / self.waypoints_dist) % self.num_glb_wpnts
         cloest_wpnt_psi = self.cur_gb_wpnts.list[cloest_wpnt_idx].psi_rad
-        if threshold_deg is None:
-            return np.abs(self.current_position[2] - cloest_wpnt_psi) < np.deg2rad(20)
-        else:
-            return np.abs(self.cur_d) < np.deg2rad(threshold_deg)
+        # This used to compare cur_d with the angle, so a car crossing the raceline
+        # at a steep angle counted as back on it.
+        error = self.current_position[2] - cloest_wpnt_psi
+        error = np.abs(np.arctan2(np.sin(error), np.cos(error)))
+        return error < np.deg2rad(20 if threshold_deg is None else threshold_deg)
 
     def _check_ot_sector(self) -> bool:
         # ROS1: no overtake zone matching cur_s -> not in an OT sector (return False).

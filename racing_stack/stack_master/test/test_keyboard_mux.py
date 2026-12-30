@@ -230,3 +230,46 @@ def test_sdl_left_stick_drives_both_directions_and_dpad_does_not(monkeypatch, ha
         test.mux.tick()
         assert test.output[-1].drive.speed == direction * full_speed
         assert test.output[-1].drive.steering_angle == pytest.approx(.25 * test.mux.max_steer)
+def test_car_mpcc_waits_for_an_obstacle_but_not_after_a_fault(monkeypatch):
+    test = make_mux(monkeypatch, hardware=True)
+    mux, now = test.mux, int(test.stamp)
+    mux.get_clock = lambda: Obj(now=lambda: type(test.stamp)(now))
+
+    def drive(speed, frame='', lb=0, rb=0):
+        cmd, msg = test.command(), test.Joy()
+        cmd.header.stamp = msg.header.stamp = now
+        cmd.header.frame_id, cmd.drive.speed = frame, speed
+        msg.buttons, msg.axes = [0, 0, 0, 0, lb, rb], [0.]*4
+        mux._drive_cb(cmd)
+        mux._joy_cb(msg)
+        mux.tick()
+        return test.output[-1].drive.speed if test.output else None
+
+    def arm(speed=1., frame=''):
+        drive(speed, frame)
+        drive(speed, frame, rb=1)
+        return drive(speed, frame)
+
+    wait = 'obstacle_wait'
+    assert arm() == 1.
+    for _ in range(90):
+        now += 100_000_000
+        assert drive(0., wait) == 0. and mux.current_host == 'autodrive'
+    assert drive(1.) == 1.                      # starts again without RB
+    assert drive(0., wait) == 0.
+    now += 10_000_000_000                       # too long
+    mux.pad.header.stamp = now
+    assert drive(0., wait) == 0. and mux.current_host == 'idle'
+    assert drive(1.) == 0.
+    assert arm() == 1.
+    assert drive(0.) == 0. and mux.current_host == 'idle'       # any other stop
+    assert drive(1.) == 0.
+    assert arm() == 1.
+    drive(0., wait)
+    assert drive(0., wait, lb=1) == 0. and mux.current_host == 'humandrive'
+    drive(0., wait, lb=0)
+    drive(0., wait, lb=1)
+    assert mux.current_host == 'idle'
+    # Pressing RB while the way is blocked does not arm a start by itself.
+    arm(0., wait)
+    assert mux.current_host == 'idle' and drive(1.) == 0.

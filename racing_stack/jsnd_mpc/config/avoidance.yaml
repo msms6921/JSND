@@ -6,6 +6,10 @@ static_avoidance_planner:
     # (0.05 m margin plus map cells) rejects the path, so the car stops instead of
     # avoiding. Replayed on 12_29_2: 0.28 still fails at times, 0.32 never did.
     boundary_margin: 0.32
+    # Do not change sides while alongside the box. On 2026-12-30 the planner did,
+    # the path swung across the racing line and the car stopped facing the wall.
+    commit_side: true
+    max_path_kappa: 1.3     # 1/m, tan(0.4 rad)/0.324 m. Sharper paths ran into the box in simulation.
 state_machine:
   ros__parameters:
     overtaking_ttl_sec: 1.8  # s, only while the overtake path stays valid

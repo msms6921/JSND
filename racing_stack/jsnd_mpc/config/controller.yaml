@@ -17,6 +17,8 @@ recovery_exit: 0.10       # m, return to regular tracking below this error
 recovery_exit_heading: 0.20  # rad, also require alignment before accelerating
 recovery_heading: 1.05    # rad, max heading error to forward path tangent
 recovery_speed: 0.55      # m/s, additional cap, never raise a local limit
+edge_slack: 0.08      # m, side clearance beyond margin below which speed is reduced
+edge_speed: 1.0       # m/s, return speed once the margin itself is used up
 recovery_steer: 0.32      # rad, reserve steering margin for Gym lag
 recovery_rate: 1.20       # rad/s, can unwind to zero rate in a single tick
 recovery_heading_weight: 10.0  # reduce overshoot while merging [per rad²]
@@ -27,12 +29,15 @@ static_min_lookahead_m: 1.50  # retain near-field checks during braking
 speed_max: null      # no extra MPCC cap. A positive m/s limit applies to CAR and SIM.
 car_speed_max: 1.2   # m/s, CAR target speed only. Measured overshoot can still brake.
 # CAR GB_TRACK only. Fitted from servo echo, wheel odometry and corrected IMU.
-steering_response_delay_s: 0.070  # effective VESC-echo delay with a held command between echoes
+steering_response_delay_s: 0.0    # enable only with a response fit for the current servo calibration
 steering_response_gain: 1.21  # scale on tan(commanded angle)
 steering_response_yaw_bias_radps: 0.035
 steering_response_min_mps: 0.75  # taper in above this speed
 steering_response_max_mps: 1.50  # taper out below this speed
 track_lateral_accel: 3.5  # m/s², closed racing line curvature budget
+car_launch_speed: 0.9     # m/s, CAR command while pulling away. At 0.5 the motor stalls and restarts.
+car_speed_lead: 0.35      # m/s, CAR command above measured speed while accelerating
+steer_delay: 0.12         # s, CAR state stamp until a new steering command turns the car
 track_accel: 1.0           # m/s², forward reference acceleration over distance
 track_speed_lead: 0.50     # reference speed lead and CAR launch allowance [m/s]
 overtake_lateral_accel: 2.0  # m/s², curvature speed envelope for planner splines
@@ -56,4 +61,15 @@ accel: 0.035
 steer_rate: 0.045
 accel_change: 0.04
 rate_change: 0.045
+# CAR on the racing line only. Avoidance, recovery and edge return keep the
+# weights above. Higher is smoother but cuts further off the line.
+car_steer_rate: 2.0
+car_rate_change: 0.4
+# An object appears on the avoidance path: slow down on the old path while the
+# planner looks for a new one, instead of stopping at once.
+blocked_hold_s: 3.0       # s, longest time on the old path
+blocked_gap: 1.00         # m, car centre to the near edge of the object when stopped
+blocked_decel: 0.6        # m/s², gentle. Assumed, the braking distance is not measured yet.
+blocked_width: 0.10       # m, free gap beside the car body, below this an object blocks the path
+resume_clear_s: 0.30      # s, the way must stay free this long before the car starts by itself
 terminal: 4.0

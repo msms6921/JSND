@@ -9,6 +9,14 @@ def wrap(angle):
     return (angle + np.pi) % (2 * np.pi) - np.pi
 
 
+class ObstacleStop(ValueError):
+    """A standing object is too close ahead. All inputs are fine."""
+
+
+class PathStop(ValueError):
+    """The path itself asks for a stop, or ends here."""
+
+
 def _path(waypoints):
     if len(waypoints) < 2:
         raise ValueError("missing local path")
@@ -76,7 +84,7 @@ class RacingLine:
         return window
 
 
-def _trailing_cap(targets, frenet, length, speed):
+def trailing_cap(targets, frenet, length, speed):
     if not targets or frenet is None or length is None:
         raise ValueError("missing trailing target or Frenet data")
     s, vs = frenet
@@ -87,6 +95,8 @@ def _trailing_cap(targets, frenet, length, speed):
         if not target.is_visible or not np.all(np.isfinite([target.vs, target.s_center])):
             raise ValueError("trailing target lost")
         gap = (target.s_center - s) % length
+        if gap <= 0.5 and target.is_static:
+            raise ObstacleStop("trailing stop, object alongside")
         if gap <= 0.5 or gap >= length / 2:
             raise ValueError("unsafe or ambiguous trailing gap")
         # Race overlay dynamic_controller.yaml, with I=0. No blind driving
@@ -94,6 +104,8 @@ def _trailing_cap(targets, frenet, length, speed):
         v = 0.0 if target.is_static else target.vs
         cap = min(cap, v + 0.5 * (gap - 1.5 - 0.10 * speed) - 0.25 * (vs - v))
     if cap <= 0:
+        if all(target.is_static for target in targets):
+            raise ObstacleStop("trailing stop")
         raise ValueError("trailing stop")
     return cap
 
@@ -105,7 +117,7 @@ class Reference:
                  max_projection_jump=0.5, recovery_limit=1.2, recovery_exit=0.1,
                  recovery_heading=1.05, recovery_exit_heading=0.20, recovery_speed=0.55,
                  overtake_lateral_accel=2.0, track_lateral_accel=3.5,
-                 track_accel=1., track_speed_lead=.5):
+                 track_accel=1., track_speed_lead=.5, launch_speed=0.):
         values = np.array([max_offset, max_segment, braking, max_projection_jump,
                            recovery_limit, recovery_exit, recovery_heading,
                            recovery_exit_heading, recovery_speed, overtake_lateral_accel,
@@ -125,6 +137,7 @@ class Reference:
         self.track_lateral_accel = track_lateral_accel
         self.track_accel = track_accel
         self.track_speed_lead = track_speed_lead
+        self.launch_speed = launch_speed  # m/s, reference floor when pulling away
         self.max_segment = max_segment    # m, reject disconnected local paths
         self.braking = braking            # m/s² for approaching a path end
         self.reset()
@@ -242,7 +255,7 @@ class Reference:
                 or not np.isfinite(speed_max) or speed_max <= 0):
             raise ValueError("invalid reference input")
         if mode == 'TRAILING':
-            cap = _trailing_cap(strategy.trailing_targets, frenet, track_length, z[3])
+            cap = trailing_cap(strategy.trailing_targets, frenet, track_length, z[3])
             speed_max = min(speed_max, cap)
         data = _path(strategy.local_wpnts)
         if mode == 'GB_TRACK' and data[0, 3] == 0.:
@@ -258,7 +271,7 @@ class Reference:
         if plan_speed:
             # Limit the speed reference to a reachable acceleration from this
             # tick, including the exit from a local overtaking spline.
-            start_speed = max(0., z[3]) + self.track_speed_lead
+            start_speed = max(max(0., z[3]) + self.track_speed_lead, self.launch_speed)
             reachable = start_speed**2 + 2*self.track_accel*np.maximum(0., arc-start)
             v = np.minimum(v, np.sqrt(reachable))
         if mode == 'OVERTAKE' or plan_speed:
@@ -295,7 +308,7 @@ class Reference:
             ref[:, j] = np.interp(dist, arc, data[:, j])
         ref[:, 3] = np.minimum(speed_max, np.sqrt(np.interp(dist, arc, v2)))
         if ref[0, 3] < 1e-5:
-            raise ValueError("stop waypoint or path end")
+            raise PathStop("stop waypoint or path end")
 
         if mode == 'GB_TRACK':
             left = np.interp(start, arc, data[:, 6])

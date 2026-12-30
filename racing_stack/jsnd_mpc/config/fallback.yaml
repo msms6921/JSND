@@ -1,0 +1,5 @@
+# Solver-failure handling only. The optimizer settings stay in controller.yaml.
+# Both limits are wall-clock seconds and are validated by tools/gym_fallback.py.
+continuation_s: 0.20   # reuse the last accepted plan, rechecked every time
+soft_stop_s: 0.20      # then ramp down, never accelerating, before commanding zero
+soft_stop_decel: 2.5   # m/s²

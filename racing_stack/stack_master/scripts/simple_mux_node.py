@@ -49,11 +49,17 @@ class SimpleMuxNode(Node):
         self.declare_parameter('hardware_mpcc', False)
         self.hardware_mpcc = p('hardware_mpcc')
         self.sim = p('sim')
-        # SDL layout for physical pads. Keyboard and mapping messages keep their original layout.
+        # SDL layout applies to physical pads only.
+        self.declare_parameter("game_controller_mapping", False)
         self.joy_steer_axis, self.joy_lb, self.joy_rb = (
             (2, 9, 10) if p('game_controller_mapping') else (3, 4, 5))
         if self.hardware_mpcc:
+            from jsnd_mpc.safety import OBSTACLE_WAIT
             from jsnd_mpc.vehicle import vesc_forward_limit
+            self.wait_frame = OBSTACLE_WAIT
+            # [s] how long a stop for a standing obstacle stays armed
+            self.declare_parameter('obstacle_wait_s', 10.0)
+            self.obstacle_wait_s = p('obstacle_wait_s')
             self.declare_parameter('mpcc_vehicle_config', '')
             self.auto_max_speed = vesc_forward_limit(p('mpcc_vehicle_config'))
             self.get_logger().info(f'MPCC idle (VESC limit {self.auto_max_speed:.3f} m/s): '
@@ -61,6 +67,8 @@ class SimpleMuxNode(Node):
                                    'manual (again: idle). A stop requires a new press.')
         self.pad = None
         self.released = False
+        self.moved = False      # drove by itself since the last RB press
+        self.wait_since = None
         self.max_speed               = p('joy_max_speed')
         self.max_steer               = p('joy_max_steer')
         self.joy_freshness_threshold = p('joy_freshness_threshold')
@@ -146,9 +154,12 @@ class SimpleMuxNode(Node):
             out = self.estop.should_stop(self.scan, self.odom, out)
 
         if self.hardware_mpcc:
-            # Never resume autonomous motion after a stop without a new press.
+            # Never resume autonomous motion after a stop without a new press,
+            # except for a short wait behind a standing obstacle.
             # AckermannDrive.speed is serialized as float32.
-            if ((self.current_host == 'autodrive' and not 0. < out.drive.speed <= self.auto_max_speed + 1e-6)
+            if self._waiting(out):
+                out = zero
+            elif ((self.current_host == 'autodrive' and not 0. < out.drive.speed <= self.auto_max_speed + 1e-6)
                     or not abs(out.drive.steering_angle) <= self.max_steer + 1e-6):
                 if self.current_host == 'autodrive':
                     disarmed = (f'speed={out.drive.speed:.3f}, steer={out.drive.steering_angle:.3f}, '
@@ -158,6 +169,22 @@ class SimpleMuxNode(Node):
         self.drive_pub.publish(out)
         if disarmed:
             self.get_logger().warn(f'MPCC auto disarmed: {disarmed}')
+
+    def _waiting(self, out):
+        """MPCC stopped a moving car for an obstacle only, and may start again by itself."""
+        if self.current_host != 'autodrive':
+            self.moved, self.wait_since = False, None
+            return False
+        if out.drive.speed != 0. or getattr(out.header, 'frame_id', '') != self.wait_frame:
+            self.moved = self.moved or out.drive.speed > 0.
+            self.wait_since = None
+            return False
+        now = self.get_clock().now()
+        if self.moved and self.wait_since is None:
+            self.wait_since = now
+            self.get_logger().warn('MPCC waiting for an obstacle, autonomy stays ARMED: '
+                                   'the car starts by itself. LB cancels.')
+        return self.moved and (now - self.wait_since).nanoseconds < self.obstacle_wait_s * 1e9
 
     def _ego_control_cb(self, msg):
         if not self.hardware_mpcc:

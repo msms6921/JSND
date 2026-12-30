@@ -107,7 +107,7 @@ ros2 launch stack_master pitwall.launch.xml sim:=true race:=false
 
 ## MPCC 주행 속도
 
-[controller.yaml](../jsnd_mpc/config/controller.yaml)의 `speed_max: null`은 MPCC 자체의 고정 속도 상한을 해제한다. 시작할 때 솔버에는 차량 모델의 유한한 물리 한계가 들어간다. SIM 기본값은 20 m/s다. 별도 시험 상한이 필요하면 양수로 지정하고 다시 실행한다. 예를 들어 `speed_max: 2.0`으로 제한할 수 있다. 실차 목표 속도는 `car_speed_max`(현재 1.5 m/s)로 따로 제한한다. `speed_max`는 측정 속도의 허용 한계로도 쓰이므로 실차에서 낮추면 속도가 조금만 넘어도 정지한다.
+[controller.yaml](../jsnd_mpc/config/controller.yaml)의 `speed_max: null`은 MPCC 자체의 고정 속도 상한을 해제한다. 시작할 때 솔버에는 차량 모델의 유한한 물리 한계가 들어간다. SIM 기본값은 20 m/s다. 별도 시험 상한이 필요하면 양수로 지정하고 다시 실행한다. 예를 들어 `speed_max: 2.0`으로 제한할 수 있다. 실차 목표 속도는 `car_speed_max`(현재 장애물 시험용 1.2 m/s)로 따로 제한한다. `speed_max`는 측정 속도의 허용 한계로도 쓰이므로 실차에서 낮추면 속도가 조금만 넘어도 정지한다.
 
 일반 주행에서는 [참조 경로 생성기](../jsnd_mpc/jsnd_mpc/reference.py)가 섹터 및 로컬 속도, 곡률, 현재 속도에서 가속할 수 있는 범위를 함께 고려한다. 진행거리 `s ≥ 0`에서 속도 제곱은 `3.5 / |κ|`와 `(vx + 0.50)² + 2 × 1.0 × s` 이하로 잡는다. 0.50 m/s는 Gym 속도 명령으로 가속하기 위한 여유다. 감속이 필요한 지점에서 거꾸로 2.0 m/s² 제동 조건을 적용한다. 경로 이탈 복귀, 추월, 앞차 추종, 정지 지시는 각각 별도로 적용된다.
 

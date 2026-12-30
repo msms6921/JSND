@@ -17,8 +17,8 @@ class DriveSummary:
 
     def _clear(self):
         self.stops = Counter()
-        self.fallbacks = 0
-        self.boundary_reentries = 0
+        self.fallbacks = self.edges = self.boundary_reentries = 0
+        self.bridged = Counter()
         self.replans = Counter()
         self.modes = Counter()
         self.samples = self.confirmed = 0
@@ -39,6 +39,7 @@ class DriveSummary:
     def success(self, data):
         self.fallbacks += int(data.get('status') == 'fallback')
         self.boundary_reentries += int(data.get('status') == 'boundary_reentry')
+        self.edges += int(bool(data.get('at_edge')))
         if data.get('replanned_for'):
             self.replans[data['replanned_for']] += 1
         self.modes[data['state']] += 1
@@ -50,7 +51,7 @@ class DriveSummary:
         n = self.modes.total()
         report = dict(feasible_by_state=self.modes, previous_mux_matches=self.confirmed,
                       fallback_commands=self.fallbacks, boundary_reentry_commands=self.boundary_reentries,
-                      replanned_for=self.replans,
+                      replanned_for=self.replans, edge_commands=self.edges, bridged=self.bridged,
                       stop_commands=self.stops, gym_samples=self.samples,
                       steer_tv_rad=round(self.steer_tv, 4), max_success_ms=round(self.peak_ms, 2),
                       local_rms_mm=round(1000*(self.lateral_squared/n)**.5, 2) if n else None)
@@ -83,7 +84,7 @@ class Residuals:
 
     def clear(self):
         self.samples = deque(maxlen=16)
-        self.pending = deque(maxlen=8)
+        self.pending = deque(maxlen=16)  # covers the CAR steering delay
 
     def add(self, stamp, z, result, command_stamp, mode):
         predicted = result['states'][1]

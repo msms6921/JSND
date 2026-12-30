@@ -42,6 +42,7 @@ Publishes:
     - `/planner/avoidance/markers` : trajectory visualization
     - `/planner/avoidance/latency` : planning callback duration [s] (when measure:=true)
 """
+import copy
 import os
 import time
 import datetime
@@ -63,6 +64,11 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 # --- Fixed geometry. NOT tunables: they define the collision invariant. ---
 SAFETY_MARGIN_M = 0.025     # per side, on top of half the car width
+REAR_CLEAR = 0.20           # [m] car centre past the far end of the box before returning. 0.28 hit walls.
+EDGE_SLACK = 0.10           # [m] widened edges may overlap a car that is beside the box
+SEEN_BOX_TTL = 1.0          # [s] forget a box out of view for this long
+SAME_BOX_DIST = 0.30        # [m] between two sightings of one box
+MIN_RETURN = 1.0            # [m] shortest way back to the raceline
 MIN_SAMPLES = 4             # below this the curvature math is degenerate
 MAX_ENTRY_SLOPE = 0.4       # [m/m] cap on dd/ds at the ego anchor, so a bad heading
                             # estimate cannot whip the spline sideways
@@ -135,6 +141,8 @@ class StaticObstacleSpliner(Node):
         # of the manoeuvre has to stop being re-decided every frame.
         self.latched_group: Optional[tuple] = None
         self.latched_move_start: Optional[float] = None
+        self.seen_boxes = []             # edges of the static obstacles in view
+        self.group_seen = None           # positions and key of the last group
         self.last_good_path: Optional[OTWpntArray] = None
         self.last_good_obs_id: Optional[int] = None
         self.last_good_generated = 0
@@ -200,6 +208,8 @@ class StaticObstacleSpliner(Node):
             "post_dist_gain": 0.8,
             "post_dist_min": 1.5,
             "post_dist_max": 4.0,
+            "max_path_kappa": 0.0,          # [rad/m] reject sharper paths to the apex, 0 = off
+            "commit_side": False,           # keep the side, and return right after passing
             "tail_m": 4.0,
             "min_path_end_m": 11.0,
             "min_apex_lead_m": 0.5,
@@ -237,6 +247,8 @@ class StaticObstacleSpliner(Node):
         "post_dist_gain": "post_dist_gain",
         "post_dist_min": "post_dist_min",
         "post_dist_max": "post_dist_max",
+        "commit_side": "commit_side",
+        "max_path_kappa": "max_path_kappa",
         "tail_m": "tail_m",
         "min_path_end_m": "min_path_end_m",
         "min_apex_lead_m": "min_apex_lead_m",
@@ -307,7 +319,45 @@ class StaticObstacleSpliner(Node):
     # CALLBACKS #
     #############
     def obstacles_cb(self, data: ObstacleArray):
-        self.obstacles = list(data.obstacles)
+        self.obstacles = self._widest_seen(data.obstacles) if self.commit_side else list(data.obstacles)
+
+    def _widest_seen(self, obstacles):
+        """Static obstacles with the widest edges seen while they were in view.
+
+        The detector sees only the faces turned to the lidar. Alongside a box the edge
+        next to the car came up to 18 cm closer to the raceline than it was from the
+        front, the path followed it, and the car hit the box (2026-12-30).
+        """
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self.seen_boxes = [b for b in self.seen_boxes if now - b["t"] < SEEN_BOX_TTL]
+        out, used = [], []
+        for obs in obstacles:
+            if not obs.is_static or not self.max_s:
+                out.append(obs)
+                continue
+
+            def along(s):
+                return (s - obs.s_center + self.max_s / 2) % self.max_s - self.max_s / 2
+            near = [b for b in self.seen_boxes if not any(b is u for u in used)
+                    and np.hypot(along(b["s"]), b["d"] - obs.d_center) < SAME_BOX_DIST]
+            box = min(near, key=lambda b: np.hypot(along(b["s"]), b["d"] - obs.d_center), default=None)
+            if box is None:
+                box = {"edges": []}
+                self.seen_boxes.append(box)
+            used.append(box)
+            box.update(t=now, s=obs.s_center, d=obs.d_center)
+            box["edges"].append((-obs.d_right, obs.d_left, obs.s_center + along(obs.s_end)))
+            edges = np.array(box["edges"])
+            if len(edges) > 1:      # the same s range on both sides of the start line
+                edges[:, 2] = obs.s_center + (edges[:, 2] - obs.s_center + self.max_s / 2) % self.max_s - self.max_s / 2
+            # A percentile, so that a single bad frame does not widen the box for good.
+            right, left, end = np.maximum(np.percentile(edges, 90, axis=0), np.median(edges[-5:], axis=0))
+            wide = copy.copy(obs)
+            wide.d_right, wide.d_left = float(-right), float(left)
+            wide.d_center, wide.size = float((left - right) / 2), float(left + right)
+            wide.s_end = float(end % self.max_s)
+            out.append(wide)
+        return out
 
     def behavior_cb(self, data: BehaviorStrategy):
         # Hint only: it says which obstacle the state machine currently blames for
@@ -497,6 +547,8 @@ class StaticObstacleSpliner(Node):
         # jitter, which is well under that, cannot walk the key either.
         group_key = tuple(sorted(round(o.s_center / self._GROUP_KEY_BUCKET_M)
                                  for o in group))
+        if self.commit_side:
+            group_key = self._stable_group_key(group, group_key)
         first = group[0]
         first_gap = self._signed_gap(first.s_center)
         last_gap = max(self._signed_gap(o.s_center) for o in group)
@@ -542,8 +594,18 @@ class StaticObstacleSpliner(Node):
         dbg["right_clearance"] = right_room
 
         preferred = self._preferred_group_side(group_key, left_room, right_room)
+        if self.commit_side and self.last_side_obs_id == group_key and self.last_side:
+            # Keep the side that worked. The other one is still tried if it fails.
+            preferred = self.last_side
         wider = "left" if left_room >= right_room else "right"
         sides = {"preferred": preferred, "opposite": _opposite(preferred), "wider": wider}
+        committed = self._committed_side(blockers)
+        if committed:
+            sides = dict.fromkeys(sides, committed)
+            if all(self._signed_gap(o.s_end) < -REAR_CLEAR for o in blockers):
+                returned = self._return_path(out, dbg, blockers, candidates, committed, base_post)
+                if returned is not None:
+                    return returned
 
         tried = set()
         last_reason = "no_valid_candidate"
@@ -557,6 +619,11 @@ class StaticObstacleSpliner(Node):
             tried.add(key)
             apex_d = (max(o.d_left for o in blockers) + evasion) if side == "left" \
                 else (min(o.d_right for o in blockers) - evasion)
+            if self.commit_side:
+                apex_d = self._between(blockers, candidates, side, apex_d)
+                if apex_d is None:
+                    last_reason = "gap_too_narrow"
+                    continue
             built, reason = self._build_group_path(
                 blockers, candidates, first_u, last_u, apex_d, pre_dist, post_dist)
             if built is None:
@@ -564,6 +631,14 @@ class StaticObstacleSpliner(Node):
                 continue
 
             sample_s, sample_d, xy, psi, kappa, generated_count, reach = built
+            if self.max_path_kappa > 0.0 and committed is None:
+                # From close up the spline can bend more than the car can steer, and
+                # the car would run into the obstacle it is told to pass.
+                ahead = int(np.searchsorted(np.arange(generated_count) * self.resolution,
+                                            first_u - self.cur_s))
+                if np.max(np.abs(kappa[1:max(2, ahead)])) > self.max_path_kappa:
+                    last_reason = "too_sharp"
+                    continue
             dbg["generated_count"] = generated_count
             dbg["reach"] = reach
             if rung > 0:
@@ -582,6 +657,73 @@ class StaticObstacleSpliner(Node):
         dbg.update({"candidate_valid": False, "reason": last_reason,
                     "side": (self.last_side or "-").upper()})
         return out
+
+    def _between(self, blockers, candidates, side, apex_d):
+        """Move the apex to the middle when another obstacle stands on the chosen side.
+
+        Returns None if the car does not fit between them with the minimum clearance.
+        """
+        sign = 1.0 if side == "left" else -1.0
+        near = max(sign * (o.d_left if side == "left" else o.d_right) for o in blockers)
+        for other in candidates:
+            edge = sign * (other.d_right if side == "left" else other.d_left)
+            if any(other is o for o in blockers) or edge <= near or min(
+                    abs(self._signed_gap(other.s_center) - self._signed_gap(o.s_center))
+                    for o in blockers) > 1.0:
+                continue
+            if edge - near < 2 * self.min_evasion_m:
+                return None
+            apex_d = sign * min(sign * apex_d, (near + edge) / 2)
+        return apex_d
+
+    def _stable_group_key(self, group, key):
+        """Reuse the last key for obstacles that have hardly moved. A box on the edge
+        of a bucket changed the key back and forth, and with it the chosen side."""
+        s = sorted(o.s_center for o in group)
+        old_s, old_key = self.group_seen or ((), None)
+        if len(s) == len(old_s) and all(
+                abs((a - b + self.max_s / 2) % self.max_s - self.max_s / 2)
+                < self._GROUP_KEY_BUCKET_M / 2 for a, b in zip(s, old_s)):
+            return old_key
+        self.group_seen = s, key
+        return key
+
+    def _return_path(self, out, dbg, blockers, candidates, side, base_post):
+        """Path back to the raceline once every obstacle is behind the rear bumper.
+
+        The apex used to be pushed ahead of the car until the obstacle was dropped,
+        1 m later, so the return kept being postponed. Its end is now fixed at a
+        distance from the last obstacle.
+        """
+        left = max(self._signed_gap(o.s_end) for o in blockers) + REAR_CLEAR + base_post
+        built, _ = self._build_path(blockers[-1], candidates, None, self.cur_d, 0.0,
+                                    max(left, MIN_RETURN))
+        if built is None:
+            return None
+        sample_s, sample_d, xy, psi, kappa, generated_count, reach = built
+        dbg.update({"generated_count": generated_count, "reach": reach, "side": side.upper(),
+                    "candidate_valid": True, "apex_d": self.cur_d, "rung": 0})
+        self._fill_msg(out, sample_s, sample_d, xy, psi, kappa, side)
+        return out
+
+    def _committed_side(self, blockers) -> Optional[str]:
+        """The side the car is already passing on, or None.
+
+        Alongside an obstacle `_path_clear_of` accepts any path that starts no closer
+        than the car is, so the other side can look free. Switching there swings the
+        car across the raceline towards the opposite wall.
+        """
+        if not self.commit_side:
+            return None
+        half = self.ego_width_m / 2
+        for obs in blockers:
+            if self._signed_gap(obs.s_center) > self.min_apex_lead_m + obs.size / 2:
+                continue
+            if self.cur_d - half > obs.d_left - EDGE_SLACK:
+                return "left"
+            if self.cur_d + half < obs.d_right + EDGE_SLACK:
+                return "right"
+        return None
 
     def _approach_dist(self, group_key, apex_u: float, speed: float) -> float:
         """Length of the lateral transition BEFORE the apex.
@@ -689,9 +831,16 @@ class StaticObstacleSpliner(Node):
                 continue    # dynamic opponents belong to the overtaking planner
             gap = self._signed_gap(obs.s_center)
             if -self.keep_behind_m <= gap < self._lookahead_eff \
-                    and abs(obs.d_center) < self.trajectory_threshold:
+                    and self._lateral_reach(obs) < self.trajectory_threshold:
                 out.append(obs)
         return out
+
+    def _lateral_reach(self, obs) -> float:
+        """Distance from the raceline. To the near edge, less a car width, for commit_side:
+        a box just outside the threshold by its centre still blocked the path beside it."""
+        if not self.commit_side:
+            return abs(obs.d_center)
+        return max(abs(obs.d_center) - obs.size / 2 - self.ego_width_m, 0.0)
 
     def _signed_gap(self, s: float) -> float:
         """Longitudinal distance to `s`, negative when it is behind the car."""
@@ -812,16 +961,18 @@ class StaticObstacleSpliner(Node):
         """
         control_s = [self.cur_s]
         control_d = [self.cur_d]
-        move_start = apex_u - pre_dist
+        returning = apex_u is None      # only the way back is left, no apex
+        move_start = self.cur_s if returning else apex_u - pre_dist
         if move_start > self.cur_s + max(0.5, self.wpnt_dist * 2):
             # Far obstacle: hold the current lateral offset, then move over. Without
             # this the car drifts sideways for the whole approach and spends track
             # width it may need later.
             control_s.append(move_start)
             control_d.append(self.cur_d)
-        control_s.append(apex_u)
-        control_d.append(apex_d)
-        control_s.append(apex_u + post_dist)
+        if not returning:
+            control_s.append(apex_u)
+            control_d.append(apex_d)
+        control_s.append((self.cur_s if returning else apex_u) + post_dist)
         control_d.append(0.0)
 
         control_s = np.array(control_s, dtype=float)
@@ -1037,7 +1188,10 @@ class StaticObstacleSpliner(Node):
                 # state machine leaves OVERTAKE mid-manoeuvre, and the car snaps
                 # back onto the raceline into the obstacle it was avoiding.
                 ego_free = abs(self.cur_d - obs.d_center) - obs.size / 2 - self.ego_width_m / 2
-                required = min(required, ego_free)
+                # In line with the obstacle the car is not alongside it yet.
+                beside = abs(obs_u - self.cur_s) <= obs.size / 2 + 0.25 and ego_free > -EDGE_SLACK
+                if ego_free > 0.0 or beside or not self.commit_side:
+                    required = min(required, ego_free)
             # 1 mm of numerical slack: the last relaxation rung plans exactly at the
             # floor and sample discretisation would otherwise reject it on rounding.
             if free_dist < required - 1e-3:
