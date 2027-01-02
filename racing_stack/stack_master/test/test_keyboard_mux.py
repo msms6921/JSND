@@ -6,6 +6,8 @@ import sys
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
+import yaml
+
 
 def make_mux(monkeypatch, hardware=False, use_estop=False):
     scripts = Path(__file__).resolve().parents[1] / 'scripts'
@@ -25,7 +27,9 @@ def make_mux(monkeypatch, hardware=False, use_estop=False):
                                 in_topic=high, out_topic=low)
                            if name == 'simple_mux' else {})
             if hardware and name == 'simple_mux':
-                self.params['mpcc_vehicle_config'] = str(scripts.parent / 'config/CAR/vehicle_config.yaml')
+                config = scripts.parent / 'config/CAR/vehicle_config.yaml'
+                self.params['mpcc_vehicle_config'] = str(config)
+                self.params.update(yaml.safe_load(config.read_text())['simple_mux']['ros__parameters'])
 
         def declare_parameter(self, key, value):
             self.params.setdefault(key, value)
@@ -202,6 +206,27 @@ def test_estop_still_filters_other_mux_modes(monkeypatch):
     test.mux.current_host = 'autodrive'
     test.mux.tick()
     assert test.output[-1].drive.speed == 0.
+
+
+def test_car_mpcc_forwards_pp_steering_limit(monkeypatch):
+    test = make_mux(monkeypatch, hardware=True)
+    mux = test.mux
+    mux.pad = test.Joy()
+    mux.current_host = 'autodrive'
+    cmd = test.command()
+    cmd.header.stamp = test.stamp.to_msg()
+    cmd.drive.speed = 1.4
+    cmd.drive.steering_angle = -.53
+    mux._drive_cb(cmd)
+    mux.tick()
+    assert test.output[-1].drive.steering_angle == -.53
+    assert mux.max_steer == .4
+
+    cmd.drive.steering_angle = -.54
+    mux._drive_cb(cmd)
+    mux.tick()
+    assert mux.current_host == 'idle'
+    assert test.output[-1].drive.speed == test.output[-1].drive.steering_angle == 0.
 
 
 def test_car_mpcc_waits_for_an_obstacle_but_not_after_a_fault(monkeypatch):

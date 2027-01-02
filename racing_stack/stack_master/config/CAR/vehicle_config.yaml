@@ -5,6 +5,10 @@
     scan_topic: 'scan'
     odometry_topic: 'vesc/odom'
 
+simple_mux:
+  ros__parameters:
+    auto_max_steer: 0.53  # 실차 MPCC 자동주행 조향 명령 상한 [rad]
+
 urg_node:
   ros__parameters:
     # Full sensor FOV -- both pf and detect read msg.angle_min/angle_max off

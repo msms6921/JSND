@@ -28,7 +28,7 @@ set_target_properties(_jsnd_mpcc PROPERTIES INSTALL_RPATH "$ORIGIN/mpcc_lib")
 install(FILES "${ACADOS_ROOT}/lib/libacados.so" "${ACADOS_ROOT}/lib/libhpipm.so"
   "${ACADOS_ROOT}/lib/libblasfeo.so" DESTINATION ${PYTHON_INSTALL_DIR}/mpcc_lib)
 install(TARGETS _jsnd_mpcc DESTINATION ${PYTHON_INSTALL_DIR})
-install(PROGRAMS scripts/mpc_controller DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/mpc_controller scripts/gpr_session DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)

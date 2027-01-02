@@ -14,6 +14,29 @@ using Vector = Eigen::VectorXd;
 using Clock = std::chrono::steady_clock;
 using Reference = Eigen::Matrix<double, Eigen::Dynamic, 8>;
 
+static ResidualGP load_residual(const py::dict& cfg) {
+  ResidualGP gp;
+  if (cfg.empty()) return gp;
+  gp.dt = cfg["dt"].cast<double>();
+  gp.gain = cfg["gain"].cast<double>();
+  const auto center = cfg["center"].cast<Vector>();
+  const auto scale = cfg["scale"].cast<Vector>();
+  gp.points = cfg["points"].cast<decltype(gp.points)>();
+  gp.weights = cfg["weights"].cast<decltype(gp.weights)>();
+  const auto clip = cfg["clip"].cast<Vector>();
+  if (!(gp.dt >= .005 && gp.dt <= .1) || !(gp.gain >= 0. && gp.gain <= 1.) ||
+      gp.points.rows() == 0 || gp.points.rows() > 48 ||
+      gp.points.rows() != gp.weights.rows() || !gp.points.allFinite() || !gp.weights.allFinite() ||
+      center.size() != 5 || scale.size() != 5 || clip.size() != 3 ||
+      !center.allFinite() || !scale.allFinite() || !clip.allFinite() ||
+      scale.minCoeff() <= 0. || clip.minCoeff() <= 0.)
+    throw std::invalid_argument("invalid MPCC GP model");
+  gp.center = center;
+  gp.scale = scale;
+  gp.clip = clip;
+  return gp;
+}
+
 struct Trajectory {
   Matrix states;
   Vector controls;
@@ -29,6 +52,7 @@ class Solver {
   const double lag, contour, heading, speed, terminal, progress, coupling;
   const double half_width, half_length;
   const Input effort, change;
+  const ResidualGP residual;
   Ocp ocp;
   Clock::time_point deadline;
 
@@ -81,11 +105,11 @@ class Solver {
       // clamping the integrated state. A curved trajectory also loses speed.
       u[0]=std::clamp(u[0], std::clamp(-x[3]/h,lo,hi),
                      std::clamp((vmax-x[3])/h,lo,hi));
-      State next=step(x,u,h,p,substep);
+      State next=corrected_step(x,u,h,p,substep,residual);
       for (int k=0; k<3 && (next[3]<-1e-8 || next[3]>vmax+1e-8); ++k) {
         const double target=next[3]<0 ? 1e-6 : vmax-1e-6;
         u[0]=std::clamp(u[0]+(target-next[3])/h,lo,hi);
-        next=step(x,u,h,p,substep);
+        next=corrected_step(x,u,h,p,substep,residual);
       }
       if (!next.allFinite() || next[3]<-1e-7 || next[3]>vmax+1e-7 ||
           std::abs(next[6])>steer+1e-8) return false;
@@ -197,7 +221,7 @@ class Solver {
   }
 
  public:
-  Solver(const py::object& v,const py::dict& cfg,const Vector& times)
+  Solver(const py::object& v,const py::dict& cfg,const Vector& times,const py::dict& gp)
 #define VEH(k) v.attr(#k).cast<double>()
 #define CFG(k) cfg[#k].cast<double>()
     : p{VEH(lf),VEH(lr),VEH(m),VEH(iz),VEH(mu),VEH(bf),VEH(br),VEH(cf),
@@ -209,7 +233,7 @@ class Solver {
       terminal(CFG(terminal)), progress(CFG(progress)), coupling(CFG(coupling)),
       half_width(.5*CFG(body_width)+CFG(margin)), half_length(.5*CFG(body_length)+CFG(margin)),
       effort(CFG(accel),CFG(steer_rate)), change(CFG(accel_change),CFG(rate_change)),
-      ocp(p,dt,substep) {}
+      residual(load_residual(gp)), ocp(p,dt,substep,residual) {}
 #undef CFG
 #undef VEH
   Reference prepare(const State& x0,const Matrix& data,const Input& previous,
@@ -328,7 +352,8 @@ class Solver {
 
 PYBIND11_MODULE(_jsnd_mpcc, m) {
   py::class_<jsnd::Solver>(m,"Solver")
-    .def(py::init<const py::object&,const py::dict&,const jsnd::Vector&>())
+    .def(py::init<const py::object&,const py::dict&,const jsnd::Vector&,const py::dict&>(),
+         py::arg("vehicle"),py::arg("config"),py::arg("times"),py::arg("gp")=py::dict())
     .def("assess",&jsnd::Solver::assess,py::call_guard<py::gil_scoped_release>())
     .def("solve",&jsnd::Solver::solve,py::call_guard<py::gil_scoped_release>());
 }

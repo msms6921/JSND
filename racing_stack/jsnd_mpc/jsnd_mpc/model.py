@@ -14,12 +14,17 @@ def blend(vx, p):
     return t*t*(3-2*t)
 
 
+def slip_angles(forward, vy, r, delta, p):
+    """Front and rear axle slip angles [rad] from CG velocity at forward speed."""
+    af = delta - atan2(vy + p.lf*r, forward)
+    ar = -atan2(vy - p.lr*r, forward)
+    return af, ar
+
+
 def tire_forces(z, p):
     """Return raw slip angles [rad] and axle lateral forces [N] before blending."""
     _, _, _, vx, vy, r, delta = z
-    forward = max(vx, p.low)
-    af = delta - atan2(vy + p.lf*r, forward)
-    ar = -atan2(vy - p.lr*r, forward)
+    af, ar = slip_angles(max(vx, p.low), vy, r, delta, p)
     return af, ar, p.df*sin(p.cf*atan(p.bf*af)), p.dr*sin(p.cr*atan(p.br*ar))
 
 

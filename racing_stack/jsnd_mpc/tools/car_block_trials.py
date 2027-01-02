@@ -73,13 +73,14 @@ class Track:
                     vx_mps=speed, ax_mps2=.5, d_left=0., d_right=0.) for j in range(count)]
 
 
-def make_mux(clock, wait):
+def make_mux(clock, wait, steer_max):
     cls = runpy.run_path(str(STACK/'scripts/simple_mux_node.py'))['SimpleMuxNode']
     mux = object.__new__(cls)
     mux.get_clock = lambda: Obj(now=lambda: Time(nanoseconds=clock.ns(), clock_type=ClockType.ROS_TIME))
     mux.get_logger = Mock()
     mux.hardware_mpcc, mux.estop, mux.current_host = True, None, 'idle'
     mux.auto_max_speed, mux.max_steer, mux.joy_freshness_threshold = 8., .4, 1.
+    mux.auto_max_steer = steer_max
     mux.released, mux.moved, mux.wait_since, mux.human_drive, mux.autodrive = True, False, None, None, None
     mux.wait_frame, mux.obstacle_wait_s = 'obstacle_wait' if wait else None, 10.
     mux.drive_pub = Mock()
@@ -90,7 +91,7 @@ def gap_to_box(z, p, box):
     """Free distance from the car outline to a square box, taken as a disc."""
     c, s = np.cos(z[2]), np.sin(z[2])
     dx, dy = box-z[:2]
-    x, y = abs(dx*c+dy*s)-p.length/2, abs(dy*c-dx*s)-p.width/2
+    x, y = abs(dx*c+dy*s)-p.envelope_length/2, abs(dy*c-dx*s)-p.width/2
     return np.hypot(max(x, 0.), max(y, 0.))-SIZE/2 if max(x, y) > 0 else -SIZE/2
 
 
@@ -100,7 +101,7 @@ def trial(job):
     track, rng, clock = Track(points), np.random.default_rng(a.seed), Obj(t=100.)
     clock.ns = lambda: round(clock.t*1e9)
     n, pair = make_node(Obj(**dict(vars(a), new=True)), points, grid, clock)
-    mux = make_mux(clock, a.new)
+    mux = make_mux(clock, a.new, n.c['steer_max'])
     if not a.new:
         n.hold.remember = lambda *_: None
         n.may_wait = lambda *_: False
@@ -154,7 +155,7 @@ def trial(job):
                 contact = 'box'
                 break
             try:
-                grid.check(z[None], p.length, p.width)
+                grid.check(z[None], p.envelope_length, p.width)
             except ValueError:
                 contact = 'wall'
                 break

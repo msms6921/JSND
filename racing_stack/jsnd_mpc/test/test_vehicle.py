@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 from shutil import copytree
 
+from jsnd_mpc.control import Control
 from jsnd_mpc.vehicle import load_vehicle
 
 import pytest
@@ -23,15 +24,15 @@ def calibration(tmp_path, overrides):
     return path
 
 
-@pytest.mark.parametrize('profile,expected', [
-    ('sim', (0.15875, 0.17145, 0.33020, 0.58, 0.2032)),
-    ('jsnd_car', (0.162, 0.162, 0.324, 0.530, 0.290)),
+@pytest.mark.parametrize('profile,expected,mass', [
+    ('sim', (0.15875, 0.17145, 0.33020, 0.58, 0.2032), 3.47),
+    ('jsnd_car', (0.180, 0.144, 0.324, 0.530, 0.290), 4.05),
 ])
-def test_profiles(profile, expected):
+def test_profiles(profile, expected, mass):
     """Check nominal dimensions, static axle loads, and recorded provenance."""
     p = load_vehicle(profile)
     assert (p.lf, p.lr, p.wheelbase, p.length, p.width) == pytest.approx(expected)
-    assert (p.m, p.iz, p.mu) == pytest.approx((3.47, 0.04712, 1.0489))
+    assert (p.m, p.iz, p.mu) == pytest.approx((mass, 0.04712, 1.0489))
     assert (p.bf, p.br, p.cf, p.cr) == pytest.approx((7.4, 7.4, 1.2, 1.2))
     assert (p.df + p.dr) / p.mu == pytest.approx(p.m * 9.81)
     assert p.df * p.lf == pytest.approx(p.dr * p.lr)
@@ -40,6 +41,16 @@ def test_profiles(profile, expected):
     assert 'dynamics.yaml' in p.sources['m']
     assert json.loads(json.dumps(asdict(p), allow_nan=False)) == asdict(p)
     assert load_vehicle(profile, PACKAGE / 'config/calibration.example.yaml') == p
+
+
+def test_body_envelope_covers_offset_body():
+    """The checked box is centered on the CG and must reach the real bumper."""
+    p = load_vehicle('jsnd_car')
+    assert p.body_offset == pytest.approx(.018)
+    assert p.envelope_length/2 == pytest.approx(p.length/2+.018)
+    assert Control(p, hardware=True).body_length == p.envelope_length
+    sim = load_vehicle('sim')
+    assert (sim.body_offset, sim.envelope_length) == (0., sim.length)
 
 
 def test_override_isolation(tmp_path):
@@ -59,7 +70,7 @@ def test_override_isolation(tmp_path):
     assert str(path) in p.sources['bf']
     assert p.sources['cf'] == load_vehicle('jsnd_car').sources['cf']
     assert load_vehicle('sim', path) == load_vehicle('sim')
-    assert load_vehicle('jsnd_car').m == 3.47
+    assert load_vehicle('jsnd_car').m == 4.05
 
 
 def test_reads_selected_gym_config_and_ini(tmp_path):

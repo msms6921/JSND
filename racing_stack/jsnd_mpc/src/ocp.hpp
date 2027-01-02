@@ -15,10 +15,12 @@ using U = Eigen::Vector3d;
 struct Dynamics : external_function_generic {
   Vehicle p;
   double dt, max_step;
+  const ResidualGP* residual;
 
   X advance(const X& x, const U& u) const {
     X y;
-    y << step(x.head<7>(),u.head<2>(),dt,p,max_step), x[7]+dt*u[2], u.head<2>();
+    y << corrected_step(x.head<7>(),u.head<2>(),dt,p,max_step,*residual),
+         x[7]+dt*u[2], u.head<2>();
     return y;
   }
 
@@ -89,7 +91,7 @@ class Ocp {
   }
   int solve() { return ocp_nlp_solve(solver,in,out); }
 
-  Ocp(const Vehicle& p, const Eigen::VectorXd& dt, double max_step)
+  Ocp(const Vehicle& p, const Eigen::VectorXd& dt, double max_step, const ResidualGP& residual)
       : fun(dt.size()), jac(dt.size()) {
     const int n=dt.size();
     plan=ocp_nlp_plan_create(n);
@@ -127,8 +129,8 @@ class Ocp {
       bounds(i,"idxbu",input);
       double h=dt[i];
       ocp_nlp_in_set(config,dims,in,i,"Ts",&h);
-      fun[i]={{Dynamics::evaluate_native<false>,[](void*) -> size_t {return 0;},[](void*,void*) {}},p,h,max_step};
-      jac[i]={{Dynamics::evaluate_native<true>,[](void*) -> size_t {return 0;},[](void*,void*) {}},p,h,max_step};
+      fun[i]={{Dynamics::evaluate_native<false>,[](void*) -> size_t {return 0;},[](void*,void*) {}},p,h,max_step,&residual};
+      jac[i]={{Dynamics::evaluate_native<true>,[](void*) -> size_t {return 0;},[](void*,void*) {}},p,h,max_step,&residual};
       ocp_nlp_dynamics_model_set(config,dims,in,i,"disc_dyn_fun",&fun[i]);
       ocp_nlp_dynamics_model_set(config,dims,in,i,"disc_dyn_fun_jac",&jac[i]);
     }

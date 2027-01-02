@@ -26,6 +26,10 @@
     <choice value="pure_pursuit"/>
     <choice value="mpc"/>
   </arg>
+  <let name="default_speed_scale" value="1.0"/>
+  <let name="default_speed_scale" value="1.0" if="$(and $(equals $(var controller) mpc) $(not $(var sim)))"/>
+  <arg name="speed_scale" default="$(var default_speed_scale)"
+       description="Multiplier on map sector speeds (0.0-2.0), default 1.0"/>
   <let name="default_profile" value="sim" if="$(var sim)"/>
   <let name="default_profile" value="jsnd_car" unless="$(var sim)"/>
   <arg name="vehicle_profile" default="$(var default_profile)" description="MPCC prediction model only. Gym physics always uses SIM">
@@ -33,6 +37,13 @@
     <choice value="jsnd_car"/>
   </arg>
   <arg name="calibration_file" default="" description="Optional profile-specific MPCC calibration YAML path"/>
+  <arg name="gpr" default="auto" description="MPCC GPR: on uses the default or specified model, off disables it, auto uses an explicitly specified model">
+    <choice value="on"/>
+    <choice value="off"/>
+    <choice value="auto"/>
+  </arg>
+  <arg name="gpr_model" default="" description="Optional trained MPCC residual model JSON for the selected platform"/>
+  <arg name="car_speed_response" default="$(not $(var sim))" description="Project the real MPC state using the measured longitudinal response to mux speed commands"/>
   <arg name="localization" default="pf" description="Real-car localization backend: cartographer | pf | kiss (ignored when sim:=true)"/>
   <arg name="virtual"    default="$(var sim)" description="Inject a virtual opponent + static obstacles (on by default in sim, off on the real car; e.g. virtual:=true to overlay a virtual opponent onto the real LiDAR)"/>
   <include file="$(find-pkg-share jsnd_mpc)/launch/validate_mpc.launch.py" if="$(equals $(var controller) mpc)"/>
@@ -71,6 +82,7 @@
     <arg name="localization" value="$(var localization)"/>
     <arg name="virtual"      value="$(var virtual)"/>
     <arg name="publish_mpc_state" value="$(equals $(var controller) mpc)"/>
+    <arg name="speed_scale"   value="$(var speed_scale)"/>
     <arg name="debug"        value="$(var debug)"/>
     <arg name="auto_relocalize"         value="$(var auto_relocalize)"/>
     <arg name="relocalize_every_n_laps" value="$(var relocalize_every_n_laps)"/>
@@ -198,5 +210,7 @@
     <param name="virtual" value="$(var virtual)" type="bool"/>
     <param name="vehicle_profile" value="$(var vehicle_profile)" type="str"/>
     <param name="calibration_file" value="$(var calibration_file)" type="str"/>
+    <param name="gpr_model" value="$(var resolved_gpr_model)" type="str"/>
+    <param name="car_speed_response" value="$(var car_speed_response)" type="bool"/>
   </node>
 </launch>

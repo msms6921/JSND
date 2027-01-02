@@ -56,6 +56,8 @@ class SimpleMuxNode(Node):
             self.obstacle_wait_s = p('obstacle_wait_s')
             self.declare_parameter('mpcc_vehicle_config', '')
             self.auto_max_speed = vesc_forward_limit(p('mpcc_vehicle_config'))
+            self.declare_parameter('auto_max_steer', p('joy_max_steer'))
+            self.auto_max_steer = p('auto_max_steer')
             self.get_logger().info(f'MPCC idle (VESC limit {self.auto_max_speed:.3f} m/s): '
                                    'with neutral sticks, RB toggles auto/manual, LB selects '
                                    'manual (again: idle). A stop requires a new press.')
@@ -150,11 +152,12 @@ class SimpleMuxNode(Node):
         if self.hardware_mpcc:
             # Never resume autonomous motion after a stop without a new press,
             # except for a short wait behind a standing obstacle.
-            # AckermannDrive.speed is serialized as float32.
+            # AckermannDrive speed and steering are serialized as float32.
+            steer_limit = self.auto_max_steer if self.current_host == 'autodrive' else self.max_steer
             if self._waiting(out):
                 out = zero
             elif ((self.current_host == 'autodrive' and not 0. < out.drive.speed <= self.auto_max_speed + 1e-6)
-                    or not abs(out.drive.steering_angle) <= self.max_steer + 1e-6):
+                    or not abs(out.drive.steering_angle) <= steer_limit + 1e-6):
                 if self.current_host == 'autodrive':
                     disarmed = (f'speed={out.drive.speed:.3f}, steer={out.drive.steering_angle:.3f}, '
                                 f'fresh={self._is_fresh(self.autodrive)}. Check /mpc/diagnostics.')

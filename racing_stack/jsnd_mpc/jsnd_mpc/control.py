@@ -7,6 +7,7 @@ import numpy as np
 import yaml
 
 from _jsnd_mpcc import Solver
+from .gpr import CAR_SERVO_KEYS, signature
 from .reference import Reference
 from .vehicle import load_vehicle, vesc_forward_limit
 
@@ -18,7 +19,7 @@ STALL_SPEED, COAST = .30, -.5   # m/s, m/s²: CAR launch range, mild deceleratio
 EDGE_TICKS = 20   # solves with the wider corridor after the margin made one infeasible
 
 
-def settings(vehicle, directory=None):
+def settings(vehicle, directory=None, *, hardware=False):
     directory = Path(directory or Path(__file__).resolve().parents[1] / 'config')
     c = yaml.safe_load((directory / 'controller.yaml').read_text())
     # Keep a finite physical bound for acados even without a user speed cap.
@@ -38,6 +39,9 @@ def settings(vehicle, directory=None):
             or c['steer_delay'] > .2 or c['car_launch_speed'] > 1.5 or c['car_speed_lead'] > .5
             or max(c['strategy_age'], c['odom_age']) > 0.5):
         raise ValueError('invalid MPCC settings or timeout exceeds control period')
+    if hardware:
+        c['steer_max'] = c.get('car_steer_max', c['steer_max'])
+        c['recovery_steer'] = c.get('car_steer_max', c['recovery_steer'])
     for key, cap in [('speed_max', vehicle.v_max), ('steer_max', vehicle.steer_max),
                      ('rate_max', vehicle.rate_max), ('accel_max', vehicle.a_max)]:
         c[key] = min(c[key], cap)
@@ -47,6 +51,12 @@ def settings(vehicle, directory=None):
     c['overtake_rate'] = min(c['overtake_rate'], c['rate_max'])
     c['recovery_steer'] = min(c['recovery_steer'], c['steer_max'])
     c['recovery_rate'] = min(c['recovery_rate'], c['rate_max'], c['delta_rate'])
+    if hardware:
+        c.setdefault('car_steer_step', .4)
+        # Express the PP angle step in the solver's rad/s input units. Twice
+        # that bound allows a full reversal without an extra slew restriction.
+        rate = c['car_steer_step'] * c['hz']
+        c.update(rate_max=rate, overtake_rate=rate, recovery_rate=rate, delta_rate=2*rate)
     return c
 
 
@@ -81,9 +91,10 @@ def reachable_steer(measured, target, tick, limit, ticks=1):
 
 
 class Control:
-    def __init__(self, vehicle, config_dir=None, stack_config=None, *, speed_cap=None, hardware=False):
+    def __init__(self, vehicle, config_dir=None, stack_config=None, *, speed_cap=None,
+                 hardware=False, gpr=None):
         self.p = vehicle
-        c = self.cfg = settings(vehicle, config_dir)
+        c = self.cfg = settings(vehicle, config_dir, hardware=hardware)
         self.hardware = hardware
         stack = Path(stack_config or Path(__file__).resolve().parents[2] / 'stack_master/config')
         if hardware:
@@ -91,9 +102,11 @@ class Control:
                 raise ValueError('hardware requires the CAR profile')
             # Cap the reference and target separately from the OCP state
             # bound, so a slight measured overshoot still permits braking.
-            c['car_target_max'] = min(c['speed_max'], c['car_speed_max'],
-                                      vesc_forward_limit(stack/'CAR/vehicle_config.yaml'))
-            self.body_length = c['body_length'] = vehicle.length
+            car_config = stack/'CAR/vehicle_config.yaml'
+            c['car_target_max'] = min(c['speed_max'], c['car_speed_max'], vesc_forward_limit(car_config))
+            vesc = yaml.safe_load(car_config.read_text())['vesc/**']['ros__parameters']
+            c.update({key: vesc[key] for key in CAR_SERVO_KEYS if key in vesc})
+            self.body_length = c['body_length'] = vehicle.envelope_length
             self.body_width = c['body_width'] = vehicle.width
         else:
             self.gym = load_vehicle('sim', stack_config=stack_config, config_dir=config_dir)
@@ -103,11 +116,12 @@ class Control:
             if type(hz) not in (int, float) or not isfinite(hz) or hz <= 0:
                 raise ValueError('invalid Gym step frequency')
             self.steer_tick = c['gym_steer_tick_rad'] = self.gym.rate_max / hz
+            c['gym_steer_delay'] = 2. / hz
             if speed_cap is not None:  # offline Gym comparison only
                 if speed_cap not in (2., 3., 4.) or speed_cap > vehicle.v_max:
                     raise ValueError('unsupported Gym test speed')
                 c['speed_max'] = float(speed_cap)
-            self.body_length = c['body_length'] = max(vehicle.length, self.gym.length)
+            self.body_length = c['body_length'] = max(vehicle.envelope_length, self.gym.length)
             self.body_width = c['body_width'] = max(vehicle.width, self.gym.width)
         self.target_max = c.get('car_target_max', c['speed_max'])
         self.times = np.full(c['horizon'], c['far_dt'], dtype=float)
@@ -117,18 +131,21 @@ class Control:
         self.edge_return = True   # False restores the immediate stop (comparisons only)
         self.edge_ticks = 0       # survives reset(), or a stopped car would never leave
         self.returning = False    # hold the edge speed until settled on the line again
-        self.solver = Solver(vehicle, c, self.times)
+        if gpr is not None and gpr.signature != signature(vehicle, c, hardware):
+            raise ValueError('MPCC GP model was trained for a different platform, timing, or vehicle calibration')
+        residual = gpr.native() if gpr is not None else {}
+        self.solver = Solver(vehicle, c, self.times, residual)
         # The regular weights answer centimetre localization noise with steering.
         self.line_solver = Solver(vehicle, dict(c, steer_rate=c['car_steer_rate'],
-                                                rate_change=c['car_rate_change']), self.times) if hardware else None
-        # Preallocate the same OCP with a tighter rate bound. A delayed wheel
-        # reaching its stop can otherwise invalidate the next input slew bound.
-        self.overtake_solver = Solver(vehicle, dict(c, rate_max=c['overtake_rate']), self.times)
+                                                rate_change=c['car_rate_change']),
+                                  self.times, residual) if hardware else None
+        # Gym overtaking uses a tighter rate bound near the delayed steering stop.
+        self.overtake_solver = Solver(vehicle, dict(c, rate_max=c['overtake_rate']), self.times, residual)
         # Keep the regular speed state bound: a moving car may have to slow
         # down to the recovery speed. The reference and Gym target are capped.
         recovery = dict(c, steer_max=c['recovery_steer'], rate_max=c['recovery_rate'],
                         heading=c['recovery_heading_weight'])
-        self.recovery_solver = Solver(vehicle, recovery, self.times)
+        self.recovery_solver = Solver(vehicle, recovery, self.times, residual)
         self.reset()
 
     def new_reference(self):
@@ -159,7 +176,8 @@ class Control:
                 base = min(base, z[3])
             ceiling = max(c['car_launch_speed'], z[3]+c['car_speed_lead']+step)
             speed = float(np.clip(base+step, 0., min(ceiling, self.target_max, cap)))
-            steer = float(np.clip(z[6]+h*u[1], -limit, limit))
+            steer_step = np.clip(h*u[1], -c['car_steer_step'], c['car_steer_step'])
+            steer = float(np.clip(z[6]+steer_step, -limit, limit))
             return speed, steer, steer
         limit = min(self.gym.steer_max, limit)
         speed, target = gym_command(z, u, self.times[0], cap, limit, self.gym, accumulated=steer_target)
@@ -374,4 +392,4 @@ class Control:
                     states=states, reference=ref, solve_ms=elapsed*1000, cost=cost,
                     circle_ratio=peak, accepted=passes, progress=arc, progress_rate=rates,
                     min_margin_m=margin+c['margin'],
-                    margin=self.ref.clearance(z, self.p.length, self.p.width))
+                    margin=self.ref.clearance(z, self.p.envelope_length, self.p.width))

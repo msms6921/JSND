@@ -3,7 +3,7 @@
 import rclpy
 from rclpy.node import Node
 from f110_msgs.msg import LapData, WpntArray
-from std_msgs.msg import Float32, Empty
+from std_msgs.msg import Float32, Empty, Header
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Pose, Point
 from visualization_msgs.msg import Marker
@@ -61,6 +61,7 @@ class LapAnalyser(Node):
 
         # publishes once when a lap is completed
         self.lap_data_pub = self.create_publisher(LapData, 'lap_data', 10)
+        self.lap_start_pub = self.create_publisher(Header, '/lap_analyser/lap_start', 10)
         self.min_car_distance_to_boundary_pub = self.create_publisher(Float32, 'min_car_distance_to_boundary', 10)
         self.lap_start_time = self.get_clock().now()
         self.last_s = 0
@@ -142,6 +143,7 @@ class LapAnalyser(Node):
                 self.lap_start_time = self.get_clock().now()
                 self.get_logger().info("LapAnalyser: started first lap")
                 self.lap_count = 0
+                self.lap_start_pub.publish(Header(stamp=self.lap_start_time.to_msg()))
             else:
                 self.lap_count += 1
                 self.publish_lap_info()

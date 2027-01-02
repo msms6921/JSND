@@ -13,7 +13,7 @@
 | 표시 및 경계 여유 진단 | SIM 모델 외곽 0.580 × 0.2032 m | 팀 실측 외곽 0.530 × 0.290 m |
 | Gym 물리와 충돌 판정 | SIM | SIM |
 
-[gym_bridge_launch.py](../race_utils/unicorn_gym/f1tenth_gym_ros/launch/gym_bridge_launch.py)가 `SIM/dynamics.yaml` 경로를 넘기고 [gym_bridge.py](../race_utils/unicorn_gym/f1tenth_gym_ros/f1tenth_gym_ros/gym_bridge.py)가 이 값을 `gym.make(params=...)`에 전달한다. [base_classes.py](../race_utils/unicorn_gym/f1tenth_gym/gym/f110_gym/envs/base_classes.py)는 차간 충돌용 꼭짓점을 모델 길이와 폭에서 계산한다. MPCC가 읽는 보정은 Gym에 쓰지 않는다. 외곽은 무게중심이 직사각형 중심에 있다고 가정한다. 코너에서 경로 좌표와 실제 경계의 대응이 검증되지 않은 여유 거리는 진단에만 쓴다.
+[gym_bridge_launch.py](../race_utils/unicorn_gym/f1tenth_gym_ros/launch/gym_bridge_launch.py)가 `SIM/dynamics.yaml` 경로를 넘기고 [gym_bridge.py](../race_utils/unicorn_gym/f1tenth_gym_ros/f1tenth_gym_ros/gym_bridge.py)가 이 값을 `gym.make(params=...)`에 전달한다. [base_classes.py](../race_utils/unicorn_gym/f1tenth_gym/gym/f110_gym/envs/base_classes.py)는 차간 충돌용 꼭짓점을 모델 길이와 폭에서 계산한다. MPCC가 읽는 보정은 Gym에 쓰지 않는다. Gym 외곽은 무게중심이 직사각형 중심에 있다고 가정한다. `jsnd_car`는 차체 중심이 축간 중앙(무게중심보다 0.018 m 앞)에 있다고 보고, 경계·지도·장애물 검사에서 무게중심 기준 길이를 0.530 m에서 0.566 m로 늘려 실제 앞범퍼까지 포함한다. 앞뒤 오버행은 미측정이다. 코너에서 경로 좌표와 실제 경계의 대응이 검증되지 않은 여유 거리는 진단에만 쓴다.
 
 ## 기본값과 용도
 
@@ -22,11 +22,12 @@
 | 출처와 키 | 값과 단위 | 성격 | MPCC에서의 사용 |
 |---|---|---|---|
 | `SIM/dynamics.yaml`의 `lf, lr` | 0.15875, 0.17145 m | 모델 | 예측 모델의 무게중심부터 각 축까지 거리, 합 0.33020 m |
-| `CAR/dynamics.yaml`의 `lf, lr` | 0.162, 0.162 m | 모델, 대칭 하중 가정 | 예측 축거 0.324 m |
+| `CAR/dynamics.yaml`의 `lf, lr` | 0.180, 0.144 m | 축별 하중 실측(앞 1.80 kg, 뒤 2.25 kg, 2027-01-02) | 예측 축거 0.324 m. 무게중심은 축간 중앙에서 0.018 m 뒤 |
 | `SIM/dynamics.yaml`의 `length, width` | 0.580, 0.2032 m | 모델 | SIM 외곽 진단 |
 | `CAR/dynamics.yaml`의 `length, width` | 0.520, 0.290 m | 모델 | 비교 기록. 실측 전장이 모델보다 0.010 m 길다 |
 | `vehicles.yaml`의 `jsnd_car.measured.length_m, width_m` | 0.530, 0.290 m | [팀 줄자 실측](https://app.notion.com/p/F1TENTH-2026-ROBORACER-322cbd90b47a80f1b682e1ef10dd3372?p=353cbd90b47a80f1b682e1ef10dd3372&pm=s) | 차체 외곽에만 사용 |
-| `dynamics.yaml`의 `m, I` | 3.47 kg, 0.04712 kg·m² | 모델 | 종·횡가속도와 요가속도 |
+| `dynamics.yaml`의 `m` | SIM 3.47 kg, CAR 4.05 kg | SIM 모델, CAR 실측(2027-01-02) | 종·횡가속도와 정하중 |
+| `dynamics.yaml`의 `I` | 0.04712 kg·m² | 모델 | 요가속도 |
 | `dynamics.yaml`의 `mu` | 1.0489 [1] | 모델 | 타이어 축별 피크와 합력 한계 |
 | `dynamics.yaml`의 `h` | 0.074 m | 모델 | Gym 하중 이동에 사용. MPCC는 정하중 근사 |
 | `dynamics.yaml`의 `C_Sf, C_Sr` | 4.718, 5.4562 [1, rad 입력] | Gym 모델 계수 | 미사용. Gym 식에서 마찰·하중과 결합되므로 그대로 N/rad로 해석할 수 없다 |
@@ -36,7 +37,7 @@
 | `vehicles.yaml`의 `low_mps, high_mps` | 0.3, 0.7 m/s | 가정 | Gym의 0.5 m/s 분기 부근에서 저속 모델 연결 |
 | `racecar_f110.ini`의 `tire_params_mintime.B_front, B_rear` | 7.4, 7.4 rad⁻¹ | 계획 | 두 축의 초기 B |
 | 같은 항목의 `C_front, C_rear` | 1.2, 1.2 [1] | 계획 | 두 축의 초기 C. E 계수는 생략 |
-| `vehicle.py`의 `df, dr` | SIM 18.539, 17.166 N, CAR 17.853, 17.853 N | 정하중 가정 | 축 전체의 피크 횡력 |
+| `vehicle.py`의 `df, dr` | SIM 18.539, 17.166 N, CAR 18.521, 23.152 N | 정하중 가정 | 축 전체의 피크 횡력 |
 | `vehicles.yaml`의 `jsnd_car.battery` | 11.1 V 3S 8000 mAh 120C LiPo 1개 | [구매 목록·사양](https://app.notion.com/p/3aacbd90b47a8035a7e9db1a6c42409a) | 구성 기록만 유지 |
 
 초기 피크는 중력가속도 9.81 m/s²로 `Df = μ m g lr / (lf + lr)`, `Dr = μ m g lf / (lf + lr)`에서 얻는다. 각 축의 작은 슬립각 기울기는 `BCD` N/rad다. 제동·가속에 따른 앞뒤 하중 이동, 좌우 하중 이동, 노면 변화는 여기에 반영되지 않는다. 팀 섀시 메모에는 VXL로 기재되어 품번, 모터, ESC, 실제 배터리 구성이 확정되지 않았다. 순정 질량이나 구동 특성, 실측 외형으로부터 동역학 계수를 추정하지 않았다.
@@ -47,7 +48,7 @@
 |---|---|---|---|
 | `SIM/vehicle_config.yaml`, `CAR/vehicle_config.yaml`의 `/**.ros__parameters.wheelbase` | 0.33 m, 0.324 m | ROS 노드 설정. SIM은 반올림 | 미사용 |
 | [controller_manager.py](../controller/controller/controller_manager.py)의 `wheelbase` | 0.321 m | PP 기본값 | 미사용 |
-| `CAR/racecar_f110.ini`의 `veh_params.mass, v_max` | 3.518 kg, 15 m/s | 계획 속도 분포 계산과 궤적 검사 | 미사용 |
+| `CAR/racecar_f110.ini`의 `veh_params.mass, v_max` | 4.05 kg, 15 m/s | 계획 속도 분포 계산과 궤적 검사 | 미사용 |
 | 같은 항목의 `length, width` | 0.52, 0.18 m | 계획 궤적 검사. SIM은 0.535, 0.30 m | 미사용 |
 | `CAR/racecar_f110.ini`의 `vehicle_params_mintime.track_width_front, track_width_rear` | 0.228, 0.228 m | 최소시간 계획의 좌우 휠 속도·모멘트 계산용. SIM은 양쪽 0.281 m | 미사용 |
 | 같은 항목의 `delta_max` | 0.34 rad | 최소시간 계획 조향 한계 | 직접 로드하지 않음. 제어기 초기 한계를 별도 지정 |

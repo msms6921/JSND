@@ -3,15 +3,17 @@
 mu: 1.0489  # surface friction coefficient
 C_Sf: 4.718 # Cornering stiffness coefficient, front
 C_Sr: 5.4562 # Cornering stiffness coefficient, rear
-# lf: 0.15875 # 이전 값 (롤백용으로 주석 보존)
-lf: 0.162 # Distance from center of gravity to front axle
-# lr: 0.17145 # 이전 값 (롤백용으로 주석 보존)
-lr: 0.162 # Distance from center of gravity to rear axle
+# 2027-01-02 실측: 앞축 1.80 kg, 뒤축 2.25 kg (앞 44.4% / 뒤 55.6%), 축거 0.324 m
+# lf: 0.162 # 이전 값 (롤백용으로 주석 보존)
+lf: 0.180 # Distance from center of gravity to front axle
+# lr: 0.162 # 이전 값 (롤백용으로 주석 보존)
+lr: 0.144 # Distance from center of gravity to rear axle
 h: 0.074 # Height of center of gravity
-m: 3.47 # Total mass of the vehicle
+# m: 3.47 # 이전 값 (롤백용으로 주석 보존)
+m: 4.05 # Total mass of the vehicle
 I: 0.04712 # Moment of inertial of the entire vehicle about the z axis
-s_min: -0.4189 # Minimum steering angle constraint
-s_max: 0.4189 # Maximum steering angle constraint
+s_min: -0.53 # CAR steering command envelope [rad], matches PP
+s_max: 0.53  # CAR steering command envelope [rad], matches PP
 sv_min: -3.2 # Minimum steering velocity constraint
 sv_max: 3.2 # Maximum steering velocity constraint
 v_switch: 7.319 # Switching velocity (velocity at which the acceleration is no longer able to create wheel spin)

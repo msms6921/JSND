@@ -39,6 +39,20 @@ class Vehicle:
     battery: str
     sources: dict[str, str]
 
+    @property
+    def body_offset(self):
+        """Body center ahead of the CG [m]. Gym centers its body on the CG.
+
+        The CAR outline is assumed centered between the axles, because the
+        overhangs are not measured.
+        """
+        return 0. if self.profile == 'sim' else .5*(self.lf-self.lr)
+
+    @property
+    def envelope_length(self):
+        """Length of the CG-centered box that encloses the offset body [m]."""
+        return self.length+2*abs(self.body_offset)
+
 
 # Ranges reject common unit mistakes for this 1/10 scale platform. They do
 # not constitute validated physical limits. Calibration keys include units.

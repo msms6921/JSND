@@ -27,6 +27,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from .avoid_hold import MIN_SPEED, AvoidHold
 from .control import Control
 from .fallback import Fallback, load_limits
+from .gpr import CORRECTION_GAIN, ResidualGP
 from .hardware import HardwareState
 from .recovery_map import RecoveryMap
 from .reference import ObstacleStop, PathStop, RacingLine, trailing_cap
@@ -59,6 +60,9 @@ def footprint(stamp_msg, z, vehicle):
     marker.scale.x, marker.scale.y, marker.scale.z = vehicle.length, vehicle.width, 0.04
     marker.color.g, marker.color.b, marker.color.a = 0.8, 1.0, 0.45
     set_pose(marker.pose, z)
+    # z is the CG. Draw the real outline around the body center.
+    marker.pose.position.x += vehicle.body_offset*cos(z[2])
+    marker.pose.position.y += vehicle.body_offset*sin(z[2])
     return marker
 
 
@@ -75,10 +79,15 @@ class ControllerNode(Node):
         if not self.sim and (profile != 'jsnd_car' or virtual):
             raise RuntimeError('Hardware MPCC requires jsnd_car and physical sensors')
         calibration = self.declare_parameter('calibration_file', '').value
+        model_path = self.declare_parameter('gpr_model', '').value
+        speed_response = self.declare_parameter('car_speed_response', not self.sim).value
+        if self.sim and speed_response:
+            raise ValueError('car_speed_response requires real-car MPC')
         config = Path(get_package_share_directory('jsnd_mpc'))/'config'
         stack = Path(get_package_share_directory('stack_master'))/'config'
         self.p = load_vehicle(profile, calibration, stack, config)
-        self.control = Control(self.p, config, stack, hardware=not self.sim)
+        gpr = ResidualGP.load(model_path) if model_path else None
+        self.control = Control(self.p, config, stack, hardware=not self.sim, gpr=gpr)
         self.c = self.control.cfg
         self.fallback = Fallback(self.control, load_limits(config))
         self.resume = None      # failure kind to clean up before the next solve
@@ -91,6 +100,9 @@ class ControllerNode(Node):
         self.metadata = json.dumps(dict(controller='MPCC', solver='acados SQP_RTI HPIPM',
                                         intervals_s=self.control.times.tolist(), vehicle=asdict(self.p), config=self.c,
                                         fallback=self.fallback.limits,
+                                        gpr_points=len(gpr.points) if gpr is not None else 0,
+                                        gpr_gain=CORRECTION_GAIN if gpr is not None else 0.,
+                                        car_speed_response=speed_response,
                                         gym_ground_truth=self.sim, virtual=virtual), allow_nan=False)
         self.get_logger().info(self.metadata)
         if self.sim:
@@ -99,7 +111,8 @@ class ControllerNode(Node):
             from vesc_msgs.msg import VescStateStamped
             params = yaml.safe_load((stack/'CAR/vehicle_config.yaml').read_text())
             self.pair = HardwareState(self.p, params['vesc/**']['ros__parameters'], self.c['odom_age'],
-                                      self.c['steer_delay'])
+                                      self.c['steer_delay'], speed_response=speed_response)
+            self.slip_pub = self.create_publisher(String, '/mpc/slip', 10)
             for channel, message, topic in (
                     ('scan', LaserScan, '/scan'),
                     ('core', VescStateStamped, '/vesc/sensors/core'),
@@ -156,7 +169,7 @@ class ControllerNode(Node):
                                  lambda m: setattr(self, 'frenet', m), 1)
         self.create_subscription(WpntArray, '/global_waypoints_scaled', self.track, 1)
         self.create_subscription(AckermannDriveStamped, '/vesc/ackermann_cmd',
-                                 lambda m: setattr(self, 'mux', m), 1)
+                                 self.mux_feedback if speed_response else lambda m: setattr(self, 'mux', m), 1)
         self.create_subscription(PoseWithCovarianceStamped, '/sim/initialpose' if self.sim else '/initialpose',
                                  self.initial_pose,
                                  qos_profile_sensor_data)
@@ -223,9 +236,14 @@ class ControllerNode(Node):
             if self.sim:
                 pair = self.pair.add(channel, msg)
             else:
-                pair = self.pair.add(channel, msg, self.get_clock().now().nanoseconds)
+                now = self.get_clock().now().nanoseconds
+                pair = self.pair.add(channel, msg, now)
                 if channel == 'core':
                     self.summary.motor('measured', msg.state.speed)
+                if pair is not None:
+                    t, z = pair
+                    data = self.pair.slip(t, z, now)
+                    self.slip_pub.publish(String(data=json.dumps(data, allow_nan=False)))
             if pair is not None:
                 self.summary.observe(pair[1][6])
                 for row in self.residuals.observe(*pair):
@@ -315,6 +333,11 @@ class ControllerNode(Node):
         return any(key == t and abs(self.mux.drive.speed-speed) < 1e-5
                    and abs(self.mux.drive.steering_angle-steer) < 1e-5
                    for key, speed, steer, _ in self.sent)
+
+    def mux_feedback(self, msg):
+        self.mux = msg
+        speed = msg.drive.speed if self.matched(stamp(msg)) else 0.
+        self.pair.add_speed_command(self.get_clock().now().nanoseconds, speed)
 
     def previous_input(self):
         if self.mux is not None:

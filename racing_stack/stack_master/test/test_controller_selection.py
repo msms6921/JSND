@@ -70,7 +70,7 @@ def expand(monkeypatch, tmp_path):
 
     def run(launch_file='race.launch.xml', **args):
         nonlocal allow_mpc
-        allow_mpc = args.get('controller') == 'mpc'
+        allow_mpc = args.get('controller') == 'mpc' or launch_file == 'gpr_training.launch.xml'
         context = LaunchContext()
         context.launch_configurations.update({'map': 'test0', 'virtual': 'false', **args})
         source = AnyLaunchDescriptionSource(str(root / 'launch' / launch_file))
@@ -139,7 +139,7 @@ def test_pitwall_profile(expand, sim, monkeypatch):
 
 @pytest.mark.parametrize('args,mpc', [
     ({}, False),
-    ({'controller': 'pure_pursuit'}, False),
+    ({'controller': 'pure_pursuit', 'gpr': 'on', 'gpr_model': '/tmp/unused.json'}, False),
     ({'controller': 'mpc'}, True),
     ({'controller': 'mpc', 'vehicle_profile': 'jsnd_car', 'calibration_file': '/tmp/car.yaml'}, True)
 ])
@@ -163,10 +163,14 @@ def test_sim_exclusive(expand, args, mpc):
             'virtual': False,
             'vehicle_profile': args.get('vehicle_profile', 'sim'),
             'calibration_file': args.get('calibration_file', ''),
+            'gpr_model': args.get('gpr_model', ''),
+            'car_speed_response': False,
         }
     else:
         assert {'sx', 'sy', 'stheta'}.isdisjoint(nodes['/bridge'])
         assert nodes['/controller_manager']['sim'] is True
+        assert 'gpr_model' not in nodes['/controller_manager']
+        assert 'car_speed_response' not in nodes['/controller_manager']
         assert nodes['/controller_manager']['save_yaml_path'].endswith('/config/controller.yaml')
 
 
@@ -174,6 +178,45 @@ def test_mpc_keeps_other_map_spawn(expand):
     run, nodes = expand
     run(map='test1', sim='true', controller='mpc')
     assert {'sx', 'sy', 'stheta'}.isdisjoint(nodes['/bridge'])
+
+
+@pytest.mark.parametrize('sim,platform', [('true', 'sim'), ('false', 'car')])
+def test_gpr_on_selects_the_platform_default(expand, monkeypatch, tmp_path, sim, platform):
+    monkeypatch.setenv('ROS_HOME', str(tmp_path))
+    model = tmp_path / 'jsnd_mpc' / 'gpr' / f'{platform}.json'
+    model.parent.mkdir(parents=True)
+    model.touch()
+    run, nodes = expand
+    run(sim=sim, controller='mpc', gpr='on')
+    assert nodes['/mpc_controller']['gpr_model'] == str(model)
+
+
+@pytest.mark.parametrize('mode', ['auto', 'on', 'off'])
+def test_gpr_with_explicit_model(expand, tmp_path, mode):
+    model = tmp_path / 'model.json'
+    model.touch()
+    run, nodes = expand
+    run(sim='true', controller='mpc', gpr=mode, gpr_model=str(model))
+    assert nodes['/mpc_controller']['gpr_model'] == ('' if mode == 'off' else str(model))
+
+
+def test_gpr_on_requires_a_model_before_starting_nodes(expand, monkeypatch, tmp_path):
+    monkeypatch.setenv('ROS_HOME', str(tmp_path))
+    run, nodes = expand
+    with pytest.raises(RuntimeError, match='MPCC GPR model not found'):
+        run(controller='mpc', gpr='on')
+    assert not nodes
+
+
+@pytest.mark.parametrize('sim', ['true', 'false'])
+def test_gpr_training_launch_starts_baseline_mpc_and_recorder(expand, tmp_path, sim):
+    run, nodes = expand
+    run('gpr_training.launch.xml', sim=sim, output_dir=str(tmp_path), gpr='on')
+    assert '/controller_manager' not in nodes
+    assert nodes['/mpc_controller']['gpr_model'] == ''
+    assert nodes['/mpc_controller']['car_speed_response'] is (sim == 'false')
+    assert nodes['/mpc_gpr_session'] == dict(sim=sim == 'true', map='test0', output_dir=str(tmp_path))
+    assert '/lap_analyser' in nodes
 
 
 @pytest.mark.parametrize('virtual', [True, False])
@@ -196,13 +239,30 @@ def test_real_controller_selection(expand, controller):
     assert '/bridge' not in nodes
     assert '/particle_filter' in nodes
     assert nodes['/simple_mux']['hardware_mpcc'] is mpc
+    assert nodes['/speed_sector_tuner']['phase_multiplier'] == 1.0
     assert Path(nodes['/simple_mux']['mpcc_vehicle_config']) == (
         Path(__file__).resolve().parents[1] / 'config/CAR/vehicle_config.yaml')
     assert ('/controller_manager' in nodes) is not mpc
     assert ('/mpc_controller' in nodes) is mpc
     if mpc:
         assert nodes['/mpc_controller'] == dict(
-            sim=False, vehicle_profile='jsnd_car', virtual=False, calibration_file='')
+            sim=False, vehicle_profile='jsnd_car', virtual=False, calibration_file='', gpr_model='',
+            car_speed_response=True)
+    else:
+        assert 'car_speed_response' not in nodes['/controller_manager']
+
+
+def test_car_speed_response_can_be_disabled_in_real_mpc(expand):
+    run, nodes = expand
+    run(controller='mpc', car_speed_response='false')
+    assert nodes['/mpc_controller']['car_speed_response'] is False
+
+
+@pytest.mark.parametrize('args,expected', [({'sim': 'true'}, 1.0), ({'speed_scale': '1.25'}, 1.25)])
+def test_race_mpc_speed_scale_default_and_override(expand, args, expected):
+    run, nodes = expand
+    run(controller='mpc', **args)
+    assert nodes['/speed_sector_tuner']['phase_multiplier'] == expected
 
 
 @pytest.mark.parametrize('args,reason', [
@@ -211,6 +271,7 @@ def test_real_controller_selection(expand, controller):
     ({'controller': 'mpc', 'vehicle_profile': 'sim'}, 'vehicle_profile:=jsnd_car'),
     ({'controller': 'mpcc', 'sim': 'true'}, 'controller'),
     ({'controller': 'mpc', 'sim': 'true', 'vehicle_profile': 'typo'}, 'vehicle_profile'),
+    ({'controller': 'mpc', 'sim': 'true', 'car_speed_response': 'true'}, 'requires real-car MPC'),
 ])
 def test_reject_before_any_process(expand, args, reason):
     run, nodes = expand

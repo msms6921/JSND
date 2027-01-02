@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="map" default="1_2_1" description="Track to record"/>
+  <arg name="sim" default="false" description="Use simulator instead of real hardware"/>
+  <arg name="calibration_file" default="" description="Optional MPCC vehicle calibration YAML"/>
+  <arg name="speed_scale" default="1.0" description="Race sector speed multiplier during both sets of laps"/>
+  <arg name="output_dir" default="bags/gpr" description="Parent directory for timestamped GPR sessions"/>
+
+  <include file="$(find-pkg-share stack_master)/launch/race.launch.xml">
+    <arg name="map" value="$(var map)"/>
+    <arg name="sim" value="$(var sim)"/>
+    <arg name="controller" value="mpc"/>
+    <arg name="gpr" value="off"/>
+    <arg name="virtual" value="false"/>
+    <arg name="calibration_file" value="$(var calibration_file)"/>
+    <arg name="speed_scale" value="$(var speed_scale)"/>
+  </include>
+
+  <node pkg="jsnd_mpc" exec="gpr_session" name="mpc_gpr_session" output="screen">
+    <env name="OPENBLAS_NUM_THREADS" value="1"/>
+    <param name="map" value="$(var map)" type="str"/>
+    <param name="sim" value="$(var sim)" type="bool"/>
+    <param name="output_dir" value="$(var output_dir)" type="str"/>
+  </node>
+</launch>

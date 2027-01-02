@@ -52,7 +52,29 @@ ros2 launch stack_master race.launch.xml map:=실제맵이름 sim:=false control
 - 출발할 때는 mux가 전달한 속도에 MPC가 계산한 가속도와 제어 주기의 곱을 더한다. 정지 중에는 경로가 허용하는 범위에서 `track_speed_lead`까지 단계적으로 올린다. 기본값 0.50 m/s는 현재 차량 설정에서 2,307 eRPM에 해당한다. 수동 주행은 최대 ±1.0 m/s다. RB를 다시 누르거나 정지 명령이 발생하면 자동 주행 승인이 해제된다.
 - 실차의 `MPCC summary`에는 해당 1초 동안 모터 속도 명령(`command_peak_abs_erpm`)과 VESC 측정값(`measured_peak_abs_erpm`)의 절댓값 최댓값을 기록한다. 두 값의 시점은 다를 수 있고 수동 조작도 집계된다. 항목이 빠진 경우 해당 신호를 수신하지 못한 것이다.
 
-자동 제어는 `/scan`, `/vesc/sensors/core`, `/vesc/sensors/imu_corrected`, `/vesc/odom`, `/pf/pose/odom`, `/car_state/odom`, `/vesc/sensors/servo_position_command`가 기본 0.1초 안에 갱신되어야 한다. 조향각은 VESC가 돌려준 서보 명령에서 역산한다. 실제 바퀴 각도는 측정하지 않는다. EKF의 `base_link`를 후륜축으로 가정해 무게중심으로 좌표를 옮기고 후륜 횡슬립이 없다고 가정해 횡속도를 추정한다. 실차에서 이 가정과 서보 응답 지연을 확인해야 한다.
+자동 제어는 `/scan`, `/vesc/sensors/core`, `/vesc/sensors/imu_corrected`, `/vesc/odom`, `/pf/pose/odom`, `/car_state/odom`, `/vesc/sensors/servo_position_command`가 기본 0.1초 안에 갱신되어야 한다. 조향각은 VESC가 돌려준 서보 명령에서 역산한다. MPCC는 후륜축 `base_link` 기준인 EKF의 `twist.twist.linear.y`에 `lr × yaw_rate`를 더해 무게중심의 횡속도를 계산한다. EKF는 PF의 위치·헤딩으로 횡속도를 간접 추정한다.
+
+### 실차 종방향 응답 예측
+
+실차 MPC는 기본적으로 mux가 전달한 MPC 속도 명령 이력을 사용해 조향 지연 구간의 종속도를 예측한다. `1_2_1` 학습 bag에서 추정한 구동 지연은 70 ms이며 응답 시정수는 가속 300 ms, 감속 120 ms다. 검증 bag에서 120 ms 뒤 종속도 예측 RMSE는 `0.149 → 0.054 m/s`였다. 상태가 저속이거나 최근 MPC 명령 이력이 부족하면 기준 예측을 사용한다. 기존 속도 상한과 경계 판단 기준을 적용한다.
+
+```bash
+ros2 launch stack_master race.launch.xml map:=1_2_1 controller:=mpc gpr:=off
+```
+
+기준 예측과 비교할 때는 `car_speed_response:=false`를 지정한다. 이 설정은 GPR과 독립적이고 SIM 기본값은 `false`다. `/mpc/parameters`의 `car_speed_response`에서 설정을 확인한다. 실차 주행에 적용한 뒤의 효과는 검증 전이다.
+
+### 실차 타이어 슬립각 기록
+
+실차 MPCC를 실행하고 첫 서보 명령이 수신되면 수동 주행 중에도 `/mpc/slip`을 기록할 수 있다. `alpha_f_rad`와 `alpha_r_rad`는 각각 앞축과 뒤축의 타이어 슬립각 추정치이고 `beta_rad`는 무게중심에서 차체 방향과 이동 방향의 차이다. `state_ns`는 EKF 상태의 시각이다. 전진 속도가 0.3 m/s 미만이거나 PF·IMU·휠 오도메트리·EKF 입력이 오래되면 각도는 `null`이다. 해당 시각에 맞는 최근 서보 명령값을 찾을 수 없으면 앞축 각도만 `null`이다. 앞축 각도에는 실제 조향과 서보 명령 사이의 응답 지연이 포함될 수 있다.
+
+```bash
+ros2 topic echo /mpc/slip
+ros2 bag record -o tire_slip /mpc/slip /pf/pose/odom /car_state/odom \
+  /vesc/sensors/imu_corrected /vesc/odom /vesc/sensors/servo_position_command
+```
+
+직선과 일정 반경의 좌·우 선회 데이터를 따로 기록한다. 실측과 비교하려면 고정된 상부 카메라 또는 모션캡처로 같은 차체 기준점의 위치·헤딩을 기록하고, 위치 궤적을 평활화한 뒤 미분해 차체 좌표계 속도로 바꾼다. 같은 시각의 자이로 yaw rate와 실제 앞바퀴 조향각을 사용해 아래 모델의 앞뒤 슬립각을 계산한다. 조향축 엔코더나 영상의 바퀴 마커로 실제 조향각을 얻을 수 있다. PF 재초기화나 지도 정합 점프가 있는 구간은 비교에서 제외한다.
 
 ## SIM 실행
 
@@ -214,4 +236,67 @@ CYCLONEDDS_URI="file://$PWD/racing_stack/stack_master/config/SIM/cyclonedds.xml"
 - `/mpc/parameters`는 시작 로그와 같은 프로필·파라미터·출처를 1 Hz로 기록한다. `/mpc/diagnostics`와 `/mpc/residual`도 JSON 형식의 std_msgs/String이다. `state_ns`, `strategy_ns`, `stamp_ns`는 각각 상태, 전략, 상위 명령의 ROS 시각이다. `solver_ms`는 최적화 구간, `cycle_ms`는 작업 제출부터 명령 발행과 진단 계산까지의 시간이다. `friction_utilization`은 합력 한계에 대한 최대 비율이고 `violation`은 제약 관련 정지 여부다.
 - mux 출력이 있고 이전 명령이 확인됐거나 정지 명령이 있으면 `MPCC summary`를 1초마다 출력한다. `steer_tv_rad`는 Gym 조향각 변화량의 절댓값 합이고 `local_rms_mm`는 해가 유효한 주기의 선택 경로 대비 횡오차 RMS다. `stop_commands`는 사유별 정지 명령 횟수다. 정지 진단에도 최신 상태와 mux 값이 있으면 기록한다.
 - 잔차는 [telemetry.py](../jsnd_mpc/jsnd_mpc/telemetry.py)에서 예측 시각을 사이에 둔 두 관측을 모두 받은 뒤 각도 래핑과 보간으로 계산한다. `observed - predicted`의 7개 성분과 vx,vy,r 부분을 별도 기록한다. `dt`는 첫 예측 간격이다. 두 관측 간격 40 ms 초과, 정지 또는 리셋 구간은 폐기한다. 시작 상태와 실제 명령 발행 사이에는 계산·통신 지연이 있다. Gym의 고정 물리 tick과 ROS 시계도 부하에 따라 어긋날 수 있다.
-- `mux_match`는 잔차 기록 시점의 최근 mux 출력이 해당 상위 명령과 같은 헤더·속도·조향을 가지는지 나타낸다. 이는 전체 구간 적용을 보증하지 않는다. 학습 전에는 bag에서 실제 전달 구간을 다시 대조하고 승인 전·수동·정지·지연·포화·리셋 구간을 분리한다. 이번 구현에는 학습이나 온라인 보정이 없다.
+- `mux_match`는 잔차 기록 시점의 최근 mux 출력이 해당 상위 명령과 같은 헤더·속도·조향을 가지는지 나타낸다. GPR 학습은 `/mpc/diagnostics`의 상위 명령과 bag의 실제 mux 출력 구간을 직접 대조해 잔차를 다시 계산한다.
+
+## MPC 모델 잔차 학습
+
+MPC의 한 예측 구간에서 기준 차량 모델이 예측한 `vx`, `vy`, `yaw_rate`를 실제 관측에서 뺀다. 잔차를 관측 시간으로 나눠 변화율로 학습한다. 예측에는 GP 평균의 25%를 사용하고, 보정 시간은 학습에 사용한 제어 주기와 현재 예측 구간 길이 중 짧은 값으로 제한한다. 이는 25 ms 동작으로 학습한 보정량이 50–100 ms 예측 구간에서 커지는 것을 줄인다. GPR 입력은 무게중심의 `vx`, `vy`, `yaw_rate`, 제어 주기 중간의 예상 조향각, MPC 가속도 입력이다. 최대 48개의 대표 관측으로 평균을 계산하며, 학습 데이터가 드문 입력이나 저속에서는 보정량을 줄인다. 같은 보정이 SQP 동역학과 후보 궤적 검증에 적용된다.
+
+### SIM과 실차에서 기록하고 적용하기
+
+MPC로 주행하면서 각 환경의 터미널에서 아래 토픽을 기록한다. 학습과 별도 확인에 쓸 주행을 각각 저장한다. 수집 시 SIM에서는 mux 수신 시각에 맞춰 Gym의 차량 상태를 쓴다. 실차에서는 EKF 오도메트리를 후륜축에서 무게중심으로 변환하고, 조향 지연 설정을 기준으로 관측 구간 전체를 이동한다. 구동 지연은 별도로 추정하지 않는다. 실차 조향 상태는 VESC 서보 명령값에서 역산하며, 실제 바퀴 조향각 센서와는 차이가 있을 수 있다. 학습기는 mux가 전달한 MPC 명령만 사용하며 정지, 수동, 경계·복귀 상태 및 관측이 끊어진 구간은 제외한다.
+
+```bash
+# SIM
+CYCLONEDDS_URI="file://$PWD/racing_stack/stack_master/config/SIM/cyclonedds.xml" \
+  ros2 bag record -o sim_train /mpc/parameters /mpc/diagnostics \
+  /vesc/ackermann_cmd /car_state/odom /mpc/sim_state
+
+# CAR
+ros2 bag record -o car_train /mpc/parameters /mpc/diagnostics \
+  /vesc/ackermann_cmd /car_state/odom /vesc/sensors/servo_position_command
+```
+
+각 환경에서 평가용 bag을 한 번 더 기록한다. 빌드한 워크스페이스를 로드한 터미널에서 실행한다. bag이 여러 개면 마지막 bag을 검증에 사용한다. 하나만 주면 시간 순으로 나누고 분할 직전 0.25초를 학습에서 뺀다. 과거 기록에 `/mpc/parameters`가 빠졌으면 `--startup-log`를 bag마다 순서대로 한 번씩 지정한다. 과거 CAR 기록의 서보 보정값이 현재 설치본과 다르면 기록 당시 파일을 `--car-config`로 지정한다. `-o`를 생략하면 SIM은 `~/.ros/jsnd_mpc/gpr/sim.json`, 실차는 `~/.ros/jsnd_mpc/gpr/car.json`에 저장한다. `ROS_HOME`을 설정한 경우 `~/.ros` 대신 그 경로를 사용한다. 기존 모델 파일은 덮어쓰지 않으므로 재학습할 때 `-o`로 새 파일을 지정할 수 있다.
+
+```bash
+/usr/bin/python3 -m jsnd_mpc.train_gpr sim_train sim_validation
+/usr/bin/python3 -m jsnd_mpc.train_gpr car_train car_validation
+
+ros2 launch stack_master race.launch.xml map:=test0 sim:=true virtual:=false \
+  controller:=mpc gpr:=on
+ros2 launch stack_master race.launch.xml map:=실제맵이름 sim:=false \
+  controller:=mpc gpr:=on
+```
+
+`gpr:=on`은 플랫폼의 기본 모델을 선택한다. `gpr_model:=/경로/모델.json`을 함께 지정하면 해당 파일을 선택한다. 선택된 파일이 없으면 런치를 중단한다. `gpr:=off`는 기준 모델을 사용한다. `gpr`을 생략하면 명시적으로 지정한 `gpr_model`만 적용된다.
+
+학습 시 사용한 플랫폼, 차량 모델, 적분·제어 주기, 조향 지연과 CAR 서보 보정이 실행 때 일치해야 한다. 별도의 `calibration_file`로 데이터를 기록했다면 적용할 때 같은 차량 보정 파일을 지정한다. `/mpc/parameters`의 `gpr_points`에서 적용 여부를 확인한다. 학습 명령의 `corrected_rmse`는 실제 적용 강도로 계산하고 `raw_gp_rmse`는 GP 평균 전체를 사용해 계산한다. RMSE의 단위는 `vx`, `vy`가 m/s, `yaw_rate`가 rad/s다. 이 값은 관측 구간 예측 오차이므로 실제 주행의 횡오차, 랩타임과 복귀 진입 횟수는 별도 비교한다.
+
+### 워밍업 1랩 후 기준 MPC 6랩 기록과 학습을 한 번에 실행하기
+
+```bash
+ros2 launch stack_master gpr_training.launch.xml map:=1_2_1 sim:=false
+```
+
+이 런치는 GPR을 끈 MPC와 기록기를 함께 실행한다. 첫 결승선 통과부터 시작하는 1랩은 워밍업으로 사용한다. 2–4랩은 `train`, 5–7랩은 `validation` MCAP으로 묶는다. 랩 분석기의 완료 신호로 bag을 나누며 두 bag에 `/mpc/parameters`, `/map`, `/global_waypoints_scaled`를 함께 남긴다. 7랩 종료 후 두 bag을 닫고 학습을 실행한다. 중간에 종료하면 그때까지 작성한 bag을 닫는다.
+
+결과는 실행 디렉터리의 `bags/gpr/1_2_1/<실행시각>/gpr_model.json`에 저장되며, 로그에 실제 경로가 표시된다. `output_dir`로 상위 경로를 바꿀 수 있다. 실차 주행 승인은 기존 패드를 사용하고 7랩을 마치면 운전자가 차량을 정지한다. 학습 중에도 기준 MPC 런치가 실행 중이므로 `Saved MPCC GPR model`을 확인한 뒤 종료한다. 새 모델을 적용할 때는 로그에 표시된 파일을 지정한다.
+
+```bash
+ros2 launch stack_master race.launch.xml map:=1_2_1 sim:=false \
+  controller:=mpc gpr:=on gpr_model:=/경로/gpr_model.json
+```
+
+SIM에서 같은 절차를 확인하려면 두 런치에 `map:=test0 sim:=true`를 지정한다. 수집할 때 `calibration_file`을 지정한 경우 적용할 때도 같은 값을 사용한다.
+
+### 논문과의 대응
+
+| 항목 | 논문 | 현재 구현 |
+|---|---|---|
+| 잔차 | 다음 관측과 기준 모델의 차이에서 종·횡속도와 요레이트 추출 | 같은 세 축을 추출하고 실제 관측 간격으로 정규화 |
+| GP 입력 | 종·횡속도, 요레이트, 구간 중간 조향각, 구동 토크 | 구동 토크 대신 MPC가 요청한 가속도를 사용 |
+| 학습 | 실제 주행 중 데이터를 갱신하고 GP 유도점을 배치 | 기록 후 오프라인에서 입력 공간을 고르게 덮는 관측을 최대 48개 선택하고 모델을 고정 |
+| 최적화 | GP 평균으로 예측하고 불확실성을 전파해 확률 제약을 계산 | 평균으로 예측하고 분산은 오프라인 검증에서 계산. 기존 트랙·마찰 제약을 사용 |
+
+[Kabzan 외, Learning-Based Model Predictive Control for Autonomous Racing, §III-B–C](https://www.research-collection.ethz.ch/server/api/core/bitstreams/7d0faa11-1667-481c-a497-ca7ef4611521/content)

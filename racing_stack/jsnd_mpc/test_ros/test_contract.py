@@ -54,6 +54,18 @@ def fake_node():
     return node
 
 
+def test_speed_response_uses_only_confirmed_mpc_mux_commands():
+    node = fake_node()
+    node.pair.add_speed_command = Mock()
+    drive = node.command(2., .125)
+    node.sent.append((5_000_000_000, 2., .125, np.zeros(2)))
+    node.mux_feedback(drive)
+    node.pair.add_speed_command.assert_called_once_with(5_000_000_000, 2.)
+    drive.drive.steering_angle = .25
+    node.mux_feedback(drive)
+    node.pair.add_speed_command.assert_called_with(5_000_000_000, 0.)
+
+
 @pytest.mark.parametrize('reason', ['timeout','exception','stale','missing'])
 def test_failures_publish_zero_not_cached_command(reason):
     node = fake_node()
@@ -304,6 +316,7 @@ def test_car_ramp_uses_last_confirmed_speed():
 def test_car_marker():
     marker = footprint(Time(seconds=5).to_msg(), np.zeros(7), load_vehicle('jsnd_car'))
     assert (marker.scale.x,marker.scale.y) == (.53,.29)
+    assert (marker.pose.position.x, marker.pose.position.y) == pytest.approx((.018, 0.))
     assert marker.header.frame_id == 'map'
 
 

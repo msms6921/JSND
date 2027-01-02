@@ -76,7 +76,7 @@ def start_pose(points, w, offset, heading):
 
 def clear_start(job, points, grid, p):
     try:
-        grid.check(start_pose(points, points[job['start']], job['offset'], job['heading'])[None], p.length, p.width)
+        grid.check(start_pose(points, points[job['start']], job['offset'], job['heading'])[None], p.envelope_length, p.width)
     except ValueError:
         return False
     return True
@@ -167,7 +167,7 @@ def trial(job):
             z = step(z, u, dt, n.p)
             z[3] = max(0., z[3])
             try:
-                grid.check(z[None], n.p.length, n.p.width)
+                grid.check(z[None], n.p.envelope_length, n.p.width)
             except ValueError:
                 contact = True
                 break

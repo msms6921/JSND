@@ -19,7 +19,7 @@ recovery_speed: 0.55  # 경로 복귀 중 추가 속도 상한 [m/s]. 경로의 
 edge_slack: 0.08  # 차량 외곽과 안전 여유를 빼고 남은 측면 공간이 이 값보다 작으면 감속 [m]
 edge_speed: 1.0  # 트랙 가장자리에서 안전 여유를 확보할 수 없을 때 적용하는 복귀 목표 속도 [m/s]
 recovery_steer: 0.32      # rad, reserve steering margin for Gym lag
-recovery_rate: 1.20       # rad/s, can unwind to zero rate in a single tick
+recovery_rate: 1.20       # SIM 복귀 조향률 상한 [rad/s]
 recovery_heading_weight: 10.0  # reduce overshoot while merging [per rad²]
 max_segment: 1.0     # m
 braking: 10.0  # 2기준 경로의 감속 속도 프로파일을 계산할 때 쓰는 감속도 [m/s²]
@@ -29,19 +29,21 @@ speed_max: null  # 실차·시뮬레이터 공통 MPCC 속도 상한 [m/s]. null
 car_speed_max: 10  # 6 실차 목표 속도 상한 [m/s]. 실측 속도가 이 값을 넘어도 감속 가능
 track_lateral_accel: 10.0  # 6레이싱 라인의 곡률에 따라 코너 속도를 제한하는 횡가속도 상한 [m/s²]
 car_launch_speed: 0.9  # 실차 출발 구간의 속도 명령 기준 [m/s]. 0.5 m/s에서는 모터가 멈췄다가 다시 출발한 사례가 있음
-car_speed_lead: 0.35  # 실차 가속 시 실측 속도보다 높게 줄 수 있는 목표 속도 여유 [m/s]
+car_speed_lead: 0.50  # 실차 속도 명령 여유 [m/s]. control.py가 허용하는 최대값
 steer_delay: 0.12         # s, CAR state stamp until a new steering command turns the car
 track_accel: 1.0  # 레이싱 라인을 따라 목표 속도를 높일 때 적용하는 기준 가속도 [m/s²]
 track_speed_lead: 0.50  # 기준 속도가 실측 속도보다 앞설 수 있는 여유이자 실차 출발 명령의 기준값 [m/s]
 overtake_lateral_accel: 2.0  # 회피 스플라인의 곡률에 따라 속도를 제한하는 횡가속도 상한 [m/s²]
-overtake_rate: 2.0           # rad/s, reserve room to unwind at Gym steering limit
+overtake_rate: 2.0           # SIM 추월 조향률 상한 [rad/s]
 overtake_steer_ticks: 3      # Gym target window during rapid steering reversals
-steer_max: 0.34      # rad
-rate_max: 3.2        # rad/s
+steer_max: 0.34      # SIM 조향각 상한 [rad]
+car_steer_max: 0.53  # 실차 일반 주행·복귀 조향각 상한 [rad], PP와 동일
+car_steer_step: 0.40 # 실차 공통 조향각 변화량 상한 [rad/명령], PP와 동일
+rate_max: 3.2        # SIM 조향률 상한 [rad/s]
 accel_min: -3.0  # 솔버가 허용하는 가속도의 하한 [m/s²]. 음수는 감속
 accel_max: 4.0  # 2솔버가 허용하는 가속도의 상한 [m/s²]
 delta_accel: 1.0  # 직전 적용 입력 대비 첫 가속도 입력의 최대 변화량 [제어 주기당 m/s²]
-delta_rate: 1.2      # rad/s per control cycle, first input
+delta_rate: 1.2      # SIM 첫 입력의 조향률 변화량 상한 [rad/s/명령]
 friction: 1.0        # fraction of mu*g allowed at shooting nodes
 # 제곱 오차 비용의 가중치(단위는 SI 기준)와 마지막 예측점 비용 배율
 lag: 80.0  # 기준 경로 진행 방향의 위치 오차에 부과하는 비용 가중치
